@@ -1,0 +1,9 @@
+{
+  "name": "speak",
+  "private": true,
+  "description": "Node packages the Speak app runs on the server: tools/make-audio.mjs makes the recorded phrase audio with Azure's Speech SDK. Installed by bench (get-app, update, setup requirements --node).",
+  "type": "module",
+  "dependencies": {
+    "microsoft-cognitiveservices-speech-sdk": "1.53.0"
+  }
+}

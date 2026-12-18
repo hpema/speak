@@ -41,10 +41,77 @@ def script_path() -> str:
 	return os.path.realpath(os.path.join(frappe.get_app_path("speak"), "..", "tools", "make-audio.mjs"))
 
 
-def node_path() -> str | None:
-	return shutil.which("node") or next(
-		(p for p in ("/usr/local/bin/node", "/usr/bin/node") if os.path.exists(p)), None
-	)
+MIN_NODE = 20
+SDK = "microsoft-cognitiveservices-speech-sdk"
+
+
+def app_root() -> str:
+	return os.path.realpath(os.path.join(frappe.get_app_path("speak"), ".."))
+
+
+def sdk_installed() -> bool:
+	# bench installs the app's root package.json (get-app, update, setup requirements --node);
+	# the maker in tools/ finds it by walking up to the app's node_modules.
+	return os.path.isdir(os.path.join(app_root(), "node_modules", SDK))
+
+
+def _version(path: str) -> tuple[int, ...] | None:
+	try:
+		out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=15).stdout
+		return tuple(int(x) for x in out.strip().lstrip("v").split(".")[:3])
+	except Exception:
+		return None
+
+
+def _node_candidates() -> list[str]:
+	"""Where Node.js may be, most wanted first.
+
+	The worker runs under supervisor, which loads no shell profile, so `node` on its PATH is often
+	the system's (Node 18 on Ubuntu 24.04) while the terminal's, from nvm, is newer. So: a path set
+	as `speak_node` in site or bench config, nvm's default, the newest nvm install, then PATH.
+	"""
+	out = []
+
+	def add(p):
+		if p and os.path.isfile(p) and os.path.realpath(p) not in {os.path.realpath(x) for x in out}:
+			out.append(p)
+
+	add(frappe.conf.get("speak_node"))
+	versions = os.path.join(os.environ.get("NVM_DIR") or os.path.expanduser("~/.nvm"), "versions", "node")
+	installed = []
+	if os.path.isdir(versions):
+		for name in os.listdir(versions):
+			try:
+				installed.append((tuple(int(x) for x in name.lstrip("v").split(".")), name))
+			except ValueError:
+				continue
+		installed.sort(reverse=True)
+	try:
+		with open(os.path.join(os.path.dirname(os.path.dirname(versions)), "alias", "default")) as f:
+			alias = f.read().strip().lstrip("v")
+	except OSError:
+		alias = ""
+	if alias and alias[0].isdigit():
+		want = tuple(int(x) for x in alias.split(".") if x.isdigit())
+		add(next((os.path.join(versions, n, "bin", "node") for v, n in installed if v[: len(want)] == want), None))
+	for _v, name in installed:
+		add(os.path.join(versions, name, "bin", "node"))
+	add(shutil.which("node"))
+	add("/usr/local/bin/node")
+	add("/usr/bin/node")
+	return out
+
+
+def find_node() -> tuple[str | None, str]:
+	"""The first Node.js of MIN_NODE or later, and its version; or None and what was found instead."""
+	seen = []
+	for p in _node_candidates():
+		v = _version(p)
+		if v and v[0] >= MIN_NODE:
+			return p, ".".join(map(str, v))
+		if v:
+			seen.append(f"{'.'.join(map(str, v))} at {p}")
+	return None, ", ".join(seen) or _("none")
 
 
 def set_status(text: str):
@@ -76,10 +143,21 @@ def make_audio(only: str | None = None, redo: int = 0) -> str:
 def run_generator(only: str | None = None, ids: str | None = None, redo: int = 0, debug: int = 0, pace: float | None = None):
 	"""Run the maker and keep Speak Settings' audio status up to date. Also callable from bench execute."""
 	key, region = azure_credentials()
-	node = node_path()
+	node, version = find_node()
 	if not node:
-		set_status(_("Stopped: Node.js was not found on the server."))
-		frappe.throw(_("Node.js was not found on the server."))
+		msg = _(
+			"Stopped: the audio maker needs Node.js {0} or later, and the worker found {1}. "
+			"Install a newer one (nvm install 24), or set speak_node in site_config.json to its path."
+		).format(MIN_NODE, version)
+		set_status(msg)
+		frappe.throw(msg)
+	if not sdk_installed():
+		msg = _(
+			"Stopped: the Azure Speech library is not installed for this app. "
+			"On the server, in the bench folder, run: bench setup requirements --node speak"
+		)
+		set_status(msg)
+		frappe.throw(msg)
 	script = script_path()
 	args = [node, script, "--out", audio_dir()]
 	if only:
@@ -97,9 +175,9 @@ def run_generator(only: str | None = None, ids: str | None = None, redo: int = 0
 	started = now_datetime()
 	t0 = time.monotonic()
 	todo = made = failed = 0
-	last_line = ""
+	last_line = error_line = ""
 	last_status = 0.0
-	set_status(_("Making the audio: started {0}.").format(started.strftime("%H:%M")))
+	set_status(_("Making the audio with Node {0}: started {1}.").format(version, started.strftime("%H:%M")))
 
 	p = subprocess.Popen(
 		args, env=env, cwd=os.path.dirname(script), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
@@ -116,6 +194,9 @@ def run_generator(only: str | None = None, ids: str | None = None, redo: int = 0
 			failed += 1
 		if not line.startswith(("PLAN ", "CLIP ", "DONE ", "  ")):
 			last_line = line
+		# Node ends a crash with its version ("Node.js v18.19.1"); the line that says why is earlier.
+		if not error_line and (line.startswith("ERROR ") or "Error:" in line or line.startswith("Error ")):
+			error_line = line
 		if time.monotonic() - last_status > 10 and todo:
 			left = max(todo - made - failed, 0)
 			per = (time.monotonic() - t0) / max(made + failed, 1)
@@ -139,6 +220,6 @@ def run_generator(only: str | None = None, ids: str | None = None, redo: int = 0
 	else:
 		set_status(
 			_("Stopped {0} after {1} of {2} clips: {3}").format(
-				now_datetime().strftime("%Y-%m-%d %H:%M"), made, todo, last_line or _("see the worker log")
+				now_datetime().strftime("%Y-%m-%d %H:%M"), made, todo, error_line or last_line or _("see the worker log")
 			)
 		)

@@ -53,3 +53,7 @@ jspm_packages/
 
 # Aider AI Chat
 .aider*
+
+# The build links speak/public/node_modules to the app root's node_modules.
+# `node_modules/` above does not match a symlink, so it is named here.
+speak/public/node_modules
