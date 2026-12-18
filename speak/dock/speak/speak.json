@@ -1,0 +1,23 @@
+{
+ "app": "speak",
+ "creation": "2026-12-18 22:30:00.000000",
+ "docstatus": 0,
+ "doctype": "Dock",
+ "idx": 0,
+ "items": [
+  {
+   "added": 0,
+   "hidden": 0,
+   "icon": "speak-soft",
+   "link_to": "Speak",
+   "link_type": "Sidebar",
+   "title": "Speak"
+  }
+ ],
+ "modified": "2026-12-18 22:30:00.000000",
+ "modified_by": "Administrator",
+ "name": "speak",
+ "owner": "Administrator",
+ "standard": 1,
+ "user": ""
+}

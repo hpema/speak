@@ -1,0 +1,22 @@
+{
+ "content": null,
+ "creation": "2026-12-18 22:00:12.411708",
+ "docstatus": 0,
+ "doctype": "Page",
+ "icon": "message-circle",
+ "idx": 0,
+ "modified": "2026-12-18 22:00:12.411708",
+ "modified_by": "Administrator",
+ "module": "Speak",
+ "name": "speak",
+ "owner": "Administrator",
+ "page_name": "speak",
+ "roles": [],
+ "script": null,
+ "shared_page": 0,
+ "standard": "Yes",
+ "style": null,
+ "system_page": 0,
+ "title": "Speak",
+ "type": "Frappe UI"
+}

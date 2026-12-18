@@ -1,0 +1,106 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-18 21:30:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "lang",
+  "phrase",
+  "status",
+  "note",
+  "column_break_1",
+  "checked_by",
+  "checked_at",
+  "sig"
+ ],
+ "fields": [
+  {
+   "fieldname": "lang",
+   "fieldtype": "Data",
+   "label": "Language",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "phrase",
+   "fieldtype": "Data",
+   "label": "Phrase",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Speaker says",
+   "options": "none\nok\nfix",
+   "default": "none",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "note",
+   "fieldtype": "Small Text",
+   "label": "Note",
+   "in_list_view": 1,
+   "description": "What the speaker would say instead, or a note."
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "checked_by",
+   "fieldtype": "Link",
+   "label": "Marked by",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "checked_at",
+   "fieldtype": "Datetime",
+   "label": "Marked at",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sig",
+   "fieldtype": "Small Text",
+   "label": "Phrase as it was checked",
+   "read_only": 1,
+   "description": "The words, transliteration, meanings and English when it was marked. If the phrase changes later, the mark no longer counts."
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-18 21:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "Speak",
+ "name": "Speak Check",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "autoname": "prompt",
+ "naming_rule": "Set by user",
+ "track_changes": 1,
+ "description": "Native-speaker checks, one per phrase per language, shared by everyone on this site."
+}

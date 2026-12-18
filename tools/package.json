@@ -1,0 +1,9 @@
+{
+  "name": "speak-tools",
+  "private": true,
+  "description": "Makes the Speak page's recorded phrase audio from Azure neural voices. Run by speak.audio.run_generator.",
+  "type": "module",
+  "dependencies": {
+    "microsoft-cognitiveservices-speech-sdk": "1.53.0"
+  }
+}

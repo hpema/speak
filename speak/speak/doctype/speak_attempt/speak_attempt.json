@@ -1,0 +1,147 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-18 21:30:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "user",
+  "tried_at",
+  "tried_at_utc",
+  "kind",
+  "lang",
+  "item",
+  "scene",
+  "column_break_1",
+  "heard",
+  "scored",
+  "score",
+  "wrong_script",
+  "verdict",
+  "accent",
+  "device"
+ ],
+ "fields": [
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "label": "User",
+   "options": "User",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "tried_at",
+   "fieldtype": "Datetime",
+   "label": "When",
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "tried_at_utc",
+   "fieldtype": "Data",
+   "label": "When (UTC, from the device)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "kind",
+   "fieldtype": "Select",
+   "label": "Kind",
+   "options": "practise\nsay\nlisten\nscene",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "lang",
+   "fieldtype": "Data",
+   "label": "Language",
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "item",
+   "fieldtype": "Data",
+   "label": "Phrase",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "scene",
+   "fieldtype": "Data",
+   "label": "Scene"
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "heard",
+   "fieldtype": "Small Text",
+   "label": "What the recogniser heard"
+  },
+  {
+   "fieldname": "scored",
+   "fieldtype": "Check",
+   "label": "Scored"
+  },
+  {
+   "fieldname": "score",
+   "fieldtype": "Int",
+   "label": "Score %",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "wrong_script",
+   "fieldtype": "Check",
+   "label": "Listened as English"
+  },
+  {
+   "fieldname": "verdict",
+   "fieldtype": "Select",
+   "label": "Your mark",
+   "options": "\ngot\nclose\nmissed",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "accent",
+   "fieldtype": "Data",
+   "label": "Recogniser accent"
+  },
+  {
+   "fieldname": "device",
+   "fieldtype": "Data",
+   "label": "Browser"
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-18 21:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "Speak",
+ "name": "Speak Attempt",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "autoname": "prompt",
+ "naming_rule": "Set by user",
+ "description": "Every try on the Speak page, kept so Claude can look for patterns. Never edited."
+}

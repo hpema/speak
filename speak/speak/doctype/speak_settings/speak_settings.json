@@ -1,0 +1,96 @@
+{
+ "actions": [],
+ "allow_bulk_edit": 1,
+ "creation": "2026-12-18 21:01:26.288126",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "azure_section",
+  "azure_region",
+  "azure_key",
+  "check_key",
+  "key_status",
+  "audio_section",
+  "make_audio",
+  "audio_status"
+ ],
+ "fields": [
+  {
+   "description": "From the Speech resource in the Azure portal: Resource Management, Keys and Endpoint.",
+   "fieldname": "azure_section",
+   "fieldtype": "Section Break",
+   "label": "Azure Speech"
+  },
+  {
+   "default": "southafricanorth",
+   "description": "The Location/Region shown beside the keys, for example southafricanorth. A key works only in its own region.",
+   "fieldname": "azure_region",
+   "fieldtype": "Data",
+   "label": "Region"
+  },
+  {
+   "description": "Key 1. Stored encrypted and never shown again; paste a new one to replace it.",
+   "fieldname": "azure_key",
+   "fieldtype": "Password",
+   "label": "Key",
+   "length": 140
+  },
+  {
+   "fieldname": "check_key",
+   "fieldtype": "Button",
+   "label": "Check the key"
+  },
+  {
+   "fieldname": "key_status",
+   "fieldtype": "Small Text",
+   "label": "Last check",
+   "read_only": 1
+  },
+  {
+   "description": "One clip per phrase from Azure's neural voices: two Gulf Arabic voices (UAE), and one each for Hindi, Gujarati, French and Spanish. Making them all takes about 40 minutes the first time; later runs make only new or changed phrases.",
+   "fieldname": "audio_section",
+   "fieldtype": "Section Break",
+   "label": "Recorded voices"
+  },
+  {
+   "fieldname": "make_audio",
+   "fieldtype": "Button",
+   "label": "Make the audio"
+  },
+  {
+   "fieldname": "audio_status",
+   "fieldtype": "Small Text",
+   "label": "Status",
+   "read_only": 1
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "issingle": 1,
+ "link_display_mode": "Search",
+ "links": [],
+ "modified": "2026-12-18 21:11:01.262872",
+ "modified_by": "Administrator",
+ "module": "Speak",
+ "name": "Speak Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

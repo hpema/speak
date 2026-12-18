@@ -10,16 +10,18 @@ app_license = "mit"
 
 # required_apps = []
 
-# Each item in the list will be shown as an app in the apps page
-# add_to_apps_screen = [
-# 	{
-# 		"name": "speak",
-# 		"logo": "/assets/speak/logo.png",
-# 		"title": "Speak",
-# 		"route": "/speak",
-# 		"has_permission": "speak.api.permission.has_app_permission",
-# 	}
-# ]
+# The tile on the apps screen. With speak the only app beside frappe, login lands on its route.
+add_to_apps_screen = [
+	{
+		"name": "speak",
+		"logo": "/assets/speak/images/speak-logo.svg",
+		"title": "Speak",
+		"route": "/desk/speak",
+	}
+]
+
+# The dock and sidebar icons (speak-soft, speak-duotone).
+app_include_icons = ["/assets/speak/icons/module-icons.svg"]
 
 # The dock, the rail down the left of the desk, is a document rather than a hook. Author it in
 # Manage Dock on a developer-mode site and press Export to App, and it is written to
