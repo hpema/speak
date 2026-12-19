@@ -122,7 +122,34 @@ export default String.raw`
 .sp .bubble .who { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-right: 8px; }
 .sp .bubble .tgt { font-size: 24px; }
 .sp .loading { padding: 40px 24px; color: var(--muted); }
+.sp #micBtn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; }
+.sp #micBtn .dot { width: 8px; height: 8px; border-radius: 50%; background: #c9c5bb; }
+.sp #micBtn[data-perm="granted"] .dot { background: var(--good); }
+.sp #micBtn[data-perm="forgot"] .dot { background: #e0a030; }
+.sp #micBtn[data-perm="denied"] .dot { background: var(--bad); }
+.sp:not(.phone-mic) .one-listener { display: none; }
+.sp .meter { height: 10px; border-radius: 999px; background: #eceae3; overflow: hidden; }
+.sp .meter i { display: block; width: 0; height: 100%; border-radius: 999px; background: #b9b5aa; }
+.sp .meter i.hot { background: var(--good); }
+.sp .meter.big { height: 16px; margin: 10px 0 8px; }
+.sp .stages { display: flex; flex-wrap: wrap; gap: 6px; }
+.sp .stages span { font-size: 12px; padding: 1px 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); background: #fff; }
+.sp .stages span.on { background: var(--good); border-color: var(--good); color: #fff; }
+.sp #micLive { position: sticky; bottom: 0; z-index: 3; display: grid; gap: 6px; padding: 10px 24px 12px; background: var(--card); border-top: 2px solid var(--bad); }
+.sp #micLive .livetext { font-weight: 600; }
+.sp dialog.micbox { width: min(560px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 24px); overflow-y: auto; margin: auto; padding: 16px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--ink); }
+.sp dialog.micbox::backdrop { background: rgba(0, 0, 0, .45); }
+.sp .michead { display: flex; justify-content: space-between; align-items: center; font-size: 17px; }
+.sp .michead button { font-size: 14px; }
+.sp .micstep { padding: 12px 0; border-top: 1px solid var(--line); margin-top: 12px; }
+.sp .micstep h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+.sp .micstep .btns { margin-top: 8px; }
+.sp .micstep .stages { margin: 10px 0 6px; }
+.sp .micbox ol { margin: 4px 0; padding-left: 20px; list-style: decimal; }
+.sp .micbox details { margin-top: 6px; } .sp .micbox summary { cursor: pointer; display: list-item; font-size: 13px; color: var(--accent); }
+.sp #micVerdict { padding: 10px 12px; margin-bottom: 12px; border-radius: 8px; background: var(--accent-soft); }
 @media (max-width: 640px) {
+  .sp #micLive { padding: 10px 12px 12px; }
   .sp header { padding: 8px 12px 6px; } .sp main { padding: 12px 12px 60px; }
   .sp .toprow { gap: 6px 8px; margin-bottom: 0; }
   .sp .modes button { padding: 4px 10px; white-space: nowrap; }

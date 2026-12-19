@@ -1,0 +1,154 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-19 09:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "user",
+  "reported_at",
+  "reported_at_utc",
+  "source",
+  "works",
+  "problem",
+  "permission",
+  "column_break_1",
+  "mic",
+  "has_peak",
+  "peak",
+  "heard",
+  "lang",
+  "accent",
+  "device",
+  "details"
+ ],
+ "fields": [
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "label": "User",
+   "options": "User",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "reported_at",
+   "fieldtype": "Datetime",
+   "label": "When",
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "reported_at_utc",
+   "fieldtype": "Data",
+   "label": "When (UTC, from the device)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "source",
+   "fieldtype": "Select",
+   "label": "From",
+   "options": "microphone\nrecogniser\nsay\nrecord",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "description": "microphone and recogniser are the two tests in the Microphone check; say and record are tries on the page that failed."
+  },
+  {
+   "fieldname": "works",
+   "fieldtype": "Check",
+   "label": "Works",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "problem",
+   "fieldtype": "Data",
+   "label": "Problem",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "permission",
+   "fieldtype": "Data",
+   "label": "Microphone permission"
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "mic",
+   "fieldtype": "Data",
+   "label": "Microphone"
+  },
+  {
+   "fieldname": "has_peak",
+   "fieldtype": "Check",
+   "label": "Level measured"
+  },
+  {
+   "fieldname": "peak",
+   "fieldtype": "Int",
+   "label": "Loudest sound (dB)",
+   "description": "Speech is about -40 to -10. At -80 or lower the microphone sent silence."
+  },
+  {
+   "fieldname": "heard",
+   "fieldtype": "Small Text",
+   "label": "What the recogniser heard"
+  },
+  {
+   "fieldname": "lang",
+   "fieldtype": "Data",
+   "label": "Language"
+  },
+  {
+   "fieldname": "accent",
+   "fieldtype": "Data",
+   "label": "Recogniser accent"
+  },
+  {
+   "fieldname": "device",
+   "fieldtype": "Small Text",
+   "label": "Browser"
+  },
+  {
+   "fieldname": "details",
+   "fieldtype": "Code",
+   "label": "Details",
+   "options": "JSON"
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-19 09:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Speak",
+ "name": "Speak Mic Report",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "autoname": "prompt",
+ "naming_rule": "Set by user",
+ "description": "Microphone checks and failed tries on the Speak page, to tell a microphone fault from a permission or recogniser one. The sound itself is never saved."
+}

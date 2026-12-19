@@ -20,6 +20,7 @@ LANGS = {"ar", "hi", "gu", "fr", "es"}
 KINDS = {"practise", "say", "listen", "scene"}
 VERDICTS = {"", "got", "close", "missed"}
 STATUSES = {"none", "ok", "fix"}
+MIC_SOURCES = {"microphone", "recogniser", "say", "record"}
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 KEY_RE = re.compile(r"^(say|listen|scene):([a-z]{2}):([A-Za-z0-9_-]{1,80})$")
 CID_RE = re.compile(r"^[a-z0-9]{12,32}$")
@@ -115,6 +116,8 @@ def sync(ops):
 				_progress(user, op)
 			elif t == "check":
 				_check(user, op)
+			elif t == "mic":
+				_mic(user, op)
 			else:
 				raise ValueError(f"unknown change {t!r}")
 			done += 1
@@ -233,3 +236,39 @@ def _check(user, op):
 		frappe.get_doc({"doctype": "Speak Check", "lang": lang, "phrase": phrase, **values}).insert(
 			ignore_permissions=True, set_name=name, ignore_if_duplicate=True
 		)
+
+
+def _mic(user, op):
+	"""A microphone check, or a try that failed. Results only: the page never sends sound."""
+	cid = str(op.get("cid") or "")
+	if not CID_RE.match(cid):
+		raise ValueError("bad cid")
+	if frappe.db.exists("Speak Mic Report", cid):
+		return
+	source, lang = op.get("source"), op.get("lang")
+	if source not in MIC_SOURCES or lang not in LANGS:
+		raise ValueError("bad source or language")
+	peak = op.get("peak")
+	measured = isinstance(peak, (int, float)) and not isinstance(peak, bool)
+	details = op.get("details") if isinstance(op.get("details"), dict) else {}
+	at, at_utc = _when(op.get("at"))
+	frappe.get_doc(
+		{
+			"doctype": "Speak Mic Report",
+			"user": user,
+			"reported_at": at,
+			"reported_at_utc": at_utc,
+			"source": source,
+			"works": 1 if op.get("ok") else 0,
+			"problem": str(op.get("problem") or "")[:140],
+			"permission": str(op.get("permission") or "")[:20],
+			"mic": str(op.get("mic") or "")[:140],
+			"has_peak": 1 if measured else 0,
+			"peak": max(-120, min(0, int(peak))) if measured else 0,
+			"heard": str(op.get("heard") or "")[:500],
+			"lang": lang,
+			"accent": str(op.get("acc") or "")[:20],
+			"device": str(op.get("dev") or "")[:500],
+			"details": json.dumps(details, indent=1, ensure_ascii=False)[:4000],
+		}
+	).insert(ignore_permissions=True, set_name=cid, ignore_if_duplicate=True)

@@ -13,6 +13,7 @@
 import { LANGS, LESSONS, SCENES } from "../data/index.js";
 import CSS from "./style.js";
 import { makeStore, newId } from "./store.js";
+import { ONE_LISTENER, SILENT_DB, levelWidth, makeMicCheck, meterOf, micErrorText, micPermission, openMic, recognise, recogniserErrorText, SOUND_DB } from "./mic.js";
 
 const AUDIO_BASE = "/files/speak-audio";
 
@@ -26,6 +27,7 @@ const SHELL = `
       <button data-mode="scenes">Scenes</button>
     </nav>
     <button id="optsBtn" aria-expanded="false" title="Language, voice and speed">Gulf Arabic &#9662;</button>
+    <button id="micBtn" title="Check the microphone"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg> Mic<i class="dot"></i></button>
     <span class="sync" id="sync"></span>
   </div>
   <div id="opts">
@@ -59,6 +61,10 @@ const SHELL = `
     Press <b>Say it</b>, speak after the button turns red, then stop talking: it ends by itself.
     <b>Compare</b> plays the voice and then you. The score says whether the machine understood your words, not whether your accent is good.
     When you know a lesson, try it in <b>Test me</b>.
+    <span class="one-listener"><br><br><b>On a phone,</b> the microphone serves one listener at a time, so <b>Say it</b> checks your words without recording them.
+    Press <b>Record me</b> to record yourself for <b>Play mine</b> and <b>Compare</b>.</span>
+    <br><br>
+    <b>Nothing heard?</b> Press <b>Mic</b> at the top: it shows the sound coming in and tells you whether the microphone or the recogniser is the problem.
     <br><br>
     <b>The languages are not word for word.</b> Each one says the same thing its own way, and some Gulf phrases have no match elsewhere.
     Hover over a word in the grey rows to see what it means.
@@ -98,6 +104,7 @@ const SHELL = `
         </div>
         <div class="btns">
           <button class="primary" data-act="say" data-id="free">Say it</button>
+          <button class="one-listener" data-act="record" data-id="free">Record me</button>
           <button data-act="mine" data-id="free" disabled>Play mine</button>
         </div>
       </div>
@@ -121,7 +128,12 @@ const SHELL = `
 </div>
 <div id="testView" hidden></div>
 <div id="scenesView" hidden></div>
-</main>`;
+</main>
+<div id="micLive" hidden aria-live="polite">
+  <span class="livetext"></span>
+  <div class="meter"><i></i></div>
+  <div class="stages"><span data-s="open">Mic open</span><span data-s="sound">Hears sound</span><span data-s="words">Hears words</span></div>
+</div>`;
 
 // Start the page in `hostEl`, an element inside the island's shadow root.
 // Returns { destroy }; desk keeps the island alive when you go elsewhere in desk.
@@ -157,6 +169,7 @@ export function startSpeak(hostEl, opts = {}) {
 
 	function run(audioManifest) {
 		R.innerHTML = SHELL;
+		R.classList.toggle("phone-mic", ONE_LISTENER);
 
 		// ---------- data ----------
 		const LANG = {};
@@ -276,6 +289,29 @@ export function startSpeak(hostEl, opts = {}) {
 
 		let VOICES = {}; // language code (and "en") -> voices, best first
 		let stream = null;
+		// The Microphone check box, behind the Mic button. Its dot shows the permission.
+		const MIC = makeMicCheck(R, {
+			lang: () => $("#recLang").value,
+			example: () => {
+				const p = entry(S.learn, "g1");
+				return { text: p.text, tr: p.hasTr ? p.tr : "", dir: L0().dir };
+			},
+			before: () => {
+				stopSpeech();
+				releaseMic();
+			},
+			report: (r) => reportMic(r),
+			copy: (text, el) => copyText(text, el, "Copied. Paste it into the chat with Claude."),
+			onPermission: (perm, forgot) => {
+				const b = $("#micBtn");
+				b.dataset.perm = forgot ? "forgot" : perm;
+				b.title = { granted: "Microphone allowed. Press to check it.", denied: "Microphone blocked. Press to see how to allow it." }[perm] || "Check the microphone";
+			},
+		});
+		function openMicCheck() {
+			if (busy) return;
+			MIC.open();
+		}
 		const myAudio = {}; // "language:id" -> blob URL of this session's latest recording
 		const recKey = (id) => S.learn + ":" + id;
 		let busy = false;
@@ -527,6 +563,7 @@ export function startSpeak(hostEl, opts = {}) {
             <div class="btns">
               <button data-act="listen" data-id="${id}">Listen</button>
               <button class="primary" data-act="say" data-id="${id}">Say it</button>
+              <button class="one-listener" data-act="record" data-id="${id}">Record me</button>
               <button data-act="mine" data-id="${id}"${mine ? "" : " disabled"}>Play mine</button>
               <button data-act="compare" data-id="${id}"${mine ? "" : " disabled"}>Compare</button>
               ${hearAll}
@@ -1167,93 +1204,176 @@ export function startSpeak(hostEl, opts = {}) {
 		// ---------- recording + recognition ----------
 		async function getStream() {
 			if (stream && stream.active) return stream;
-			stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+			stream = await openMic();
+			MIC.markAllowed();
 			return stream;
 		}
 		function releaseMic() {
 			if (stream) stream.getTracks().forEach((t) => t.stop());
 			stream = null;
 		}
-		// One try: records you and runs the recogniser. Resolves { alts, error, blob }.
-		async function captureSpeech(onInterim) {
-			let recorder = null;
+		// The bar at the foot of the page while the microphone is open: the level where the page
+		// has the sound itself, and how far the recogniser has come.
+		const LIVE = {
+			el: $("#micLive"),
+			open(text, withMeter) {
+				this.el.hidden = false;
+				this.el.querySelector(".meter").hidden = !withMeter;
+				this.el.querySelector(".meter i").style.width = "0";
+				this.el.querySelector(".stages").hidden = !SR;
+				this.el.querySelectorAll(".stages span").forEach((x) => x.classList.remove("on"));
+				this.say(text);
+			},
+			say(text) {
+				const t = this.el.querySelector(".livetext");
+				if (t.textContent !== text) t.textContent = text;
+			},
+			level(db) {
+				const i = this.el.querySelector(".meter i");
+				i.style.width = levelWidth(db);
+				i.classList.toggle("hot", db > SOUND_DB);
+			},
+			stage(x) {
+				this.el.querySelector(`.stages [data-s="${x}"]`).classList.add("on");
+				this.say({ open: "Microphone open. Speak now.", sound: "Sound is coming through.", words: "Hearing words." }[x]);
+			},
+			close() {
+				this.el.hidden = true;
+			},
+		};
+		function startRecorder(s) {
 			const chunks = [];
-			try {
-				const s = await getStream();
-				if (window.MediaRecorder) {
-					recorder = new MediaRecorder(s);
-					recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-					recorder.start();
-				}
-			} catch (e) {
-				return { alts: null, error: "mic " + e.name, blob: null };
+			let recorder = null;
+			if (window.MediaRecorder) {
+				recorder = new MediaRecorder(s);
+				recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+				recorder.start();
 			}
-			const stopRec = () =>
+			return () =>
 				new Promise((res) => {
 					if (!recorder || recorder.state === "inactive") return res(null);
 					recorder.onstop = () => res(new Blob(chunks, { type: recorder.mimeType || "audio/webm" }));
 					recorder.stop();
 				});
-			if (!SR) {
-				await sleep(4000);
-				return { alts: null, error: "no-recogniser", blob: await stopRec() };
-			}
-			return new Promise((resolve) => {
-				const rec = new SR();
-				rec.lang = $("#recLang").value;
-				rec.interimResults = true;
-				rec.maxAlternatives = 5;
-				rec.continuous = false;
-				let finalAlts = null,
-					interim = "",
-					err = null,
-					ended = false;
-				const guard = setTimeout(() => {
-					try {
-						rec.stop();
-					} catch (e) {}
-				}, 10000);
-				rec.onresult = (e) => {
-					const r = e.results[e.results.length - 1];
-					if (r.isFinal) finalAlts = Array.from(r).map((a) => ({ text: a.transcript, conf: a.confidence }));
-					else {
-						interim = r[0].transcript;
-						if (onInterim) onInterim(interim);
+		}
+		// One try. Resolves { alts, error, detail, blob, peak, stages }.
+		// A computer records you and runs the recogniser together. A phone gives the microphone to
+		// one of them only (see mic.js), so there the recogniser has it alone and blob is null.
+		async function captureSpeech(onInterim) {
+			const alone = ONE_LISTENER && SR;
+			let stopRec = async () => null,
+				meter = null;
+			LIVE.open("Opening the microphone...", !alone);
+			try {
+				if (alone) {
+					if (stream) {
+						releaseMic();
+						await sleep(250);
 					}
-				};
-				rec.onerror = (e) => {
-					err = e.error;
-				};
-				rec.onend = async () => {
-					if (ended) return;
-					ended = true;
-					clearTimeout(guard);
-					const blob = await stopRec();
-					if (err && err !== "no-speech") return resolve({ alts: null, error: err, blob });
-					if (!finalAlts && !interim) return resolve({ alts: null, error: "nothing", blob });
-					resolve({ alts: finalAlts || [{ text: interim, conf: 0 }], error: null, blob });
-				};
-				try {
-					rec.start();
-				} catch (e) {
-					err = e.message;
-					rec.onend();
+				} else {
+					const s = await getStream();
+					stopRec = startRecorder(s);
+					meter = meterOf(s, (db) => LIVE.level(db));
 				}
+				if (!SR) {
+					LIVE.say("Recording. Speak now.");
+					await sleep(4000);
+					return { alts: null, error: "no-recogniser", blob: await stopRec(), peak: meter && meter.peak };
+				}
+				const r = await recognise($("#recLang").value, { onInterim, onStage: (x) => LIVE.stage(x) });
+				if (r.alts) MIC.markAllowed();
+				return { ...r, blob: await stopRec(), peak: meter && meter.peak };
+			} catch (e) {
+				return { alts: null, error: "mic " + e.name, detail: e.message || "", blob: null };
+			} finally {
+				if (meter) meter.stop();
+				if (ONE_LISTENER) releaseMic();
+				LIVE.close();
+				MIC.readPermission();
+			}
+		}
+		// Phones: a recording on its own, for Play mine and Compare. Press again to stop.
+		let stopRecording = null;
+		async function recordMe(id, btn) {
+			if (stopRecording) return stopRecording();
+			if (busy) return;
+			busy = true;
+			const key = recKey(id),
+				code = S.learn;
+			stopSpeech();
+			LIVE.open("Opening the microphone...", true);
+			LIVE.el.querySelector(".stages").hidden = true;
+			let meter = null;
+			try {
+				const s = await getStream();
+				const stop = startRecorder(s);
+				meter = meterOf(s, (db, peak) => {
+					LIVE.level(db);
+					LIVE.say(peak > SOUND_DB ? "Recording. Press Stop when you are done." : "Recording. Speak now.");
+				});
+				btn.classList.add("rec");
+				btn.textContent = "Stop";
+				await new Promise((res) => {
+					const t = setTimeout(res, 10000);
+					stopRecording = () => {
+						clearTimeout(t);
+						res();
+					};
+				});
+				keepMine(code, id, key, await stop());
+			} catch (e) {
+				const res = $("#res-" + id);
+				res.className = "result show";
+				res.innerHTML = problemHtml({ error: "mic " + e.name, detail: e.message || "" });
+				reportTry("record", { error: "mic " + e.name, detail: e.message || "" });
+			}
+			stopRecording = null;
+			if (meter) meter.stop();
+			releaseMic();
+			LIVE.close();
+			MIC.readPermission();
+			btn.classList.remove("rec");
+			btn.textContent = "Record me";
+			busy = false;
+		}
+		function keepMine(code, id, key, blob) {
+			if (!blob || !blob.size) return;
+			if (myAudio[key]) URL.revokeObjectURL(myAudio[key]);
+			myAudio[key] = URL.createObjectURL(blob);
+			saveRecording(code, id, blob);
+			if (key === recKey(id)) R.querySelectorAll(`[data-id="${id}"][data-act="mine"], [data-id="${id}"][data-act="compare"]`).forEach((b) => (b.disabled = false));
+		}
+		// A try that failed is saved too: without it, a phone that hears nothing leaves no trace.
+		function reportMic(r) {
+			store.push({ t: "mic", cid: newId(), at: new Date().toISOString(), lang: S.learn, acc: $("#recLang").value, dev: navigator.userAgent, ...r });
+		}
+		async function reportTry(source, r) {
+			const perm = await micPermission();
+			reportMic({
+				source,
+				permission: perm,
+				ok: false,
+				problem: r.error,
+				mic: "",
+				peak: r.peak == null ? null : Math.round(r.peak),
+				heard: "",
+				details: { message: r.detail || "", stages: r.stages || null, oneListener: ONE_LISTENER },
 			});
 		}
-		function problemHtml(error) {
-			if (error === "nothing") return `<div class="verdict bad">Nothing heard.</div><div class="tip">Speak a little louder and closer to the mic, right after pressing Say it.</div>`;
+		const MIC_LINK = `<div class="btns left" style="margin-top:8px"><button data-mic="open">Check the microphone</button></div>`;
+		function problemHtml(r) {
+			const error = r.error;
 			if (error === "no-recogniser") return `<div class="tip">Recorded (no recogniser in this browser). Listen back and mark yourself.</div>`;
+			if (error === "nothing") {
+				let why = "Speak a little louder and closer to the mic, right after pressing Say it.";
+				if (r.peak != null && r.peak <= SILENT_DB) why = "Your microphone sent only silence. It may be muted, or another app may hold it.";
+				else if (r.stages && r.stages.sound) why = "Sound reached the recogniser, but it could not make out words. Try again, a little slower.";
+				else if (ONE_LISTENER) why = "No sound reached the recogniser. Speak right after the bar says the microphone is open.";
+				return `<div class="verdict bad">Nothing heard.</div><div class="tip">${why}</div>${MIC_LINK}`;
+			}
 			if (error.startsWith("mic "))
-				return `<div class="verdict bad">Microphone blocked: ${esc(error.slice(4))}.</div><div class="tip">Allow the microphone for this site (the icon in the address bar), then try again.</div>`;
-			return `<div class="verdict bad">Recogniser error: ${esc(error)}</div><div class="tip">${errorHelp(error)}</div>`;
-		}
-		function errorHelp(code) {
-			if (code === "not-allowed" || code === "service-not-allowed") return "The browser refused the recogniser. Allow the microphone for this site (the icon in the address bar), then try again.";
-			if (code === "audio-capture") return "The browser could not use the microphone. Check that one is connected and that no other app (a call, a recorder) is using it, then try again.";
-			if (code === "network") return "The recogniser could not reach its online service. Check the internet connection, or try Chrome.";
-			if (code === "language-not-supported") return "This browser does not support that accent. Pick another one, or try Chrome.";
-			return "Try again, or try Chrome.";
+				return `<div class="verdict bad">${esc(micErrorText(error.slice(4), r.detail))}</div><div class="tip">${esc(error.slice(4))}${r.detail ? ": " + esc(r.detail) : ""}</div>${MIC_LINK}`;
+			return `<div class="verdict bad">Recogniser error: ${esc(error)}</div><div class="tip">${recogniserErrorText(error)}</div>${MIC_LINK}`;
 		}
 
 		// Say it on the phrase list.
@@ -1272,15 +1392,11 @@ export function startSpeak(hostEl, opts = {}) {
 			const r = await captureSpeech((t) => {
 				res.innerHTML = `<div class="tip">Hearing...</div><div class="heard" dir="${dir}">${esc(t)}</div>`;
 			});
-			if (r.blob && r.blob.size) {
-				if (myAudio[key]) URL.revokeObjectURL(myAudio[key]);
-				myAudio[key] = URL.createObjectURL(r.blob);
-				saveRecording(code, id, r.blob);
-				if (key === recKey(id)) R.querySelectorAll(`[data-id="${id}"][data-act="mine"], [data-id="${id}"][data-act="compare"]`).forEach((b) => (b.disabled = false));
-			}
+			keepMine(code, id, key, r.blob);
 			if (!r.alts) {
-				res.innerHTML = problemHtml(r.error);
+				res.innerHTML = problemHtml(r);
 				addLog(id, "(" + r.error + ")", null);
+				if (r.error !== "no-recogniser") reportTry("say", r);
 			} else if (id === "free") {
 				res.innerHTML =
 					`<div class="tip">It heard:</div><div class="heard" dir="${dir}">${esc(r.alts[0].text)}</div>` +
@@ -1553,7 +1669,8 @@ export function startSpeak(hostEl, opts = {}) {
 						await saveRecording(p.code, p.id, r.blob);
 					}
 					if (!r.alts) {
-						res.innerHTML = problemHtml(r.error);
+						res.innerHTML = problemHtml(r);
+						if (r.error !== "no-recogniser") reportTry("say", r);
 						j = { pct: null, heard: "(" + r.error + ")", wrong: false, suggest: null };
 					} else {
 						j = judge(p, r.alts);
@@ -1957,6 +2074,7 @@ export function startSpeak(hostEl, opts = {}) {
 
 		// ---------- wiring ----------
 		on(R, "click", async (e) => {
+			if (e.target.closest('[data-mic="open"]')) return openMicCheck();
 			const vb = e.target.closest("button[data-vet]");
 			if (vb) {
 				const p = entry(S.learn, vb.dataset.id);
@@ -1990,6 +2108,7 @@ export function startSpeak(hostEl, opts = {}) {
 			}
 			if (act === "all") hearAll(id);
 			if (act === "say") sayIt(id, b);
+			if (act === "record") recordMe(id, b);
 			if (act === "mine") {
 				stopSpeech();
 				playMine(id);
@@ -2007,7 +2126,7 @@ export function startSpeak(hostEl, opts = {}) {
 		// Keys reach the document from desk too, so only act while this page is on screen,
 		// and look through the shadow boundary for the element that really has focus.
 		on(document, "keydown", (e) => {
-			if (!ASK || e.ctrlKey || e.altKey || e.metaKey || !visible()) return;
+			if (!ASK || MIC.isOpen() || e.ctrlKey || e.altKey || e.metaKey || !visible()) return;
 			const t = e.composedPath ? e.composedPath()[0] : e.target;
 			if (t && t.closest && t.closest("input, select, textarea, [contenteditable]")) return;
 			if (e.key === " " && !ASK.answered()) {
@@ -2025,6 +2144,8 @@ export function startSpeak(hostEl, opts = {}) {
 		on(R, "change", (e) => {
 			if (e.target.classList.contains("vnote")) paintVet(entry(S.learn, e.target.dataset.id));
 		});
+		$("#micBtn").onclick = openMicCheck;
+		MIC.readPermission();
 		$("#learn").onchange = (e) => {
 			S.learn = e.target.value;
 			saveSettings();
@@ -2071,20 +2192,19 @@ export function startSpeak(hostEl, opts = {}) {
 			spy();
 		};
 
-		// Leaving the page in desk: stop talking and let go of the microphone.
-		const router = window.frappe && window.frappe.router;
-		const onRoute = () =>
-			setTimeout(() => {
-				if (!dead && !visible()) {
-					stopSpeech();
-					releaseMic();
-				}
-			}, 100);
-		if (router && router.on) {
-			router.on("change", onRoute);
-			destroyHooks.push(() => router.off && router.off("change", onRoute));
-		}
+		// Leaving the page in desk: stop talking and let go of the microphone. Desk hides the page
+		// some time after the route changes, so watch for the page itself losing its size.
+		const gone = new ResizeObserver(() => {
+			if (dead || visible()) return;
+			MIC.close();
+			if (stopRecording) stopRecording();
+			stopSpeech();
+			releaseMic();
+		});
+		gone.observe(R);
+		destroyHooks.push(() => gone.disconnect());
 		destroyHooks.push(() => {
+			MIC.close();
 			stopSpeech();
 			releaseMic();
 		});

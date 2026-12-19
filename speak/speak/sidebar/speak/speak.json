@@ -75,6 +75,22 @@
    "child": 0,
    "collapsible": 1,
    "hidden": 0,
+   "icon": "activity",
+   "indent": 0,
+   "is_default_module": 0,
+   "keep_closed": 0,
+   "label": "Mic reports",
+   "link_to": "Speak Mic Report",
+   "link_type": "DocType",
+   "open_in_new_tab": 0,
+   "show_arrow": 0,
+   "type": "Link"
+  },
+  {
+   "added": 0,
+   "child": 0,
+   "collapsible": 1,
+   "hidden": 0,
    "icon": "settings",
    "indent": 0,
    "is_default_module": 0,
@@ -87,7 +103,7 @@
    "type": "Link"
   }
  ],
- "modified": "2026-12-18 23:30:00.000000",
+ "modified": "2026-12-19 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Speak",
  "name": "Speak",
