@@ -16,7 +16,8 @@ mkdir -p "$M"
 "$DIR/venv/bin/pip" install -q torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
 "$DIR/venv/bin/pip" install -q -r "$HERE/requirements.txt"
 for f in config.json model.safetensors processor_config.json tokenizer_config.json vocab.json added_tokens.json README.md; do
-	[ -s "$M/$f" ] || curl -fsSL --retry 3 -o "$M/$f" "https://huggingface.co/$REPO/resolve/$REV/$f"
+	# Into a .part file first, so a download cut short is picked up again, never taken as done.
+	[ -s "$M/$f" ] || { curl -fsSL --retry 3 -C - -o "$M/$f.part" "https://huggingface.co/$REPO/resolve/$REV/$f" && mv "$M/$f.part" "$M/$f"; }
 done
 "$DIR/venv/bin/python" -I -c "import torch, transformers; print('ready: torch', torch.__version__, 'transformers', transformers.__version__)"
 echo "model in $M"

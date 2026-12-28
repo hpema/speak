@@ -1,8 +1,9 @@
 """The sounds model for Speak: writes down the Arabic sounds in a try, and in the native recordings.
 
 It runs next to the site, in its own Python (see README.md), and keeps an Arabic phoneme model in
-memory so a try takes about half a second. The site (speak/sounds.py) sends it a try and the paths of
-the phrase's native recordings; it answers with the sounds it heard in each. Scoring is the site's.
+memory so a try takes about half a second (on a CPU without AVX2, about as long as the try). The
+site (speak/sounds.py) sends it a try and the paths of the phrase's native recordings; it answers
+with the sounds it heard in each. Scoring is the site's.
 
 It listens on 127.0.0.1 only, and reads recordings only under --audio-root.
 
@@ -16,6 +17,7 @@ import gc
 import io
 import json
 import os
+import platform
 import threading
 import time
 import wave
@@ -41,6 +43,17 @@ ap.add_argument("--int8", action="store_true", help="8-bit weights: a third of t
 args = ap.parse_args()
 
 torch.set_num_threads(args.threads)
+# A CPU without AVX2 (the server's i7-3770K, 28 Dec): oneDNN's 8-bit layers stop the process with an
+# illegal instruction, and its convolutions take about 3 s each. PyTorch's own convolutions and the
+# qnnpack 8-bit engine run there (a try in about the time it lasted). A CPU with AVX2 keeps the default.
+CPU = torch.backends.cpu.get_cpu_capability()
+NO_AVX2 = platform.machine().lower() in ("x86_64", "amd64") and CPU == "DEFAULT"
+if NO_AVX2:
+	torch.backends.mkldnn.enabled = False
+	if args.int8 and "qnnpack" in torch.backends.quantized.supported_engines:
+		torch.backends.quantized.engine = "qnnpack"
+	elif args.int8:
+		args.int8 = False  # no 8-bit engine this CPU can run: full-size weights, more memory
 t0 = time.time()
 NET = Wav2Vec2ForCTC.from_pretrained(args.model).eval()
 if args.int8:
@@ -139,7 +152,7 @@ class Handler(BaseHTTPRequestHandler):
 
 	def do_GET(self):
 		if self.path == "/health":
-			return self.answer(200, {"ok": True, "model": os.path.basename(os.path.normpath(args.model)), "int8": args.int8, "loaded_s": LOADED, "cached": len(CACHE)})
+			return self.answer(200, {"ok": True, "model": os.path.basename(os.path.normpath(args.model)), "int8": args.int8, "cpu": CPU, "onednn": torch.backends.mkldnn.enabled, "int8_engine": torch.backends.quantized.engine if args.int8 else None, "loaded_s": LOADED, "cached": len(CACHE)})
 		self.answer(404, {"error": "not found"})
 
 	def do_POST(self):
@@ -182,6 +195,8 @@ def warm():
 
 if __name__ == "__main__":
 	print(f"sounds model loaded in {LOADED} s; listening on 127.0.0.1:{args.port}", flush=True)
+	if NO_AVX2:
+		print(f"CPU without AVX2: oneDNN off, 8-bit {'on ' + torch.backends.quantized.engine if args.int8 else 'off'}", flush=True)
 	if args.warm:
 		threading.Thread(target=warm, daemon=True).start()
 	ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
