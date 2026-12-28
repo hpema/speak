@@ -23,6 +23,10 @@ function writeJSON(key, v) {
 	}
 }
 
+// One call to speak.api; resolves its message, throws on a failed request.
+export async function callApi(method, args) {
+	return call(method, args);
+}
 async function call(method, args) {
 	const r = await fetch("/api/method/speak.api." + method, {
 		method: "POST",
@@ -51,7 +55,7 @@ export function makeStore(user, onState) {
 	// Keyed by user, so two people on one device keep their own.
 	const CACHE = `speak.cache.v1:${user}`;
 	const OUT = `speak.outbox.v1:${user}`;
-	const state = { progress: {}, checks: {}, attempts: [], from: "none", error: "" };
+	const state = { progress: {}, checks: {}, attempts: [], sessions: {}, older: {}, goal: [], recogniser: false, sounds: false, from: "none", error: "" };
 	let out = readJSON(OUT, []);
 	if (!Array.isArray(out)) out = [];
 	let sending = null,
@@ -67,10 +71,13 @@ export function makeStore(user, onState) {
 		else if (op.t === "attempt") {
 			if (!state.attempts.some((a) => a.cid === op.cid)) state.attempts.push(Object.assign({}, op));
 			if (state.attempts.length > 2000) state.attempts.splice(0, state.attempts.length - 2000);
-		}
+		} else if (op.t === "session") {
+			const was = state.sessions[op.sid];
+			if (!was || (op.seconds || 0) >= (was.seconds || 0)) state.sessions[op.sid] = { sid: op.sid, day: op.day, start: op.start, end: op.end, seconds: op.seconds, parts: op.parts || {} };
+		} else if (op.t === "goal") state.goal = op.list.slice();
 	}
 	function keepCache() {
-		writeJSON(CACHE, { progress: state.progress, checks: state.checks, attempts: state.attempts.slice(-500) });
+		writeJSON(CACHE, { progress: state.progress, checks: state.checks, attempts: state.attempts.slice(-500), sessions: state.sessions, older: state.older, goal: state.goal, recogniser: state.recogniser, sounds: state.sounds });
 	}
 
 	async function flush() {
@@ -114,6 +121,12 @@ export function makeStore(user, onState) {
 				state.progress = m.progress || {};
 				state.checks = m.checks || {};
 				state.attempts = m.attempts || [];
+				state.sessions = {};
+				(m.sessions || []).forEach((x) => (state.sessions[x.sid] = x));
+				state.older = m.older || {};
+				state.goal = m.goal || [];
+				state.recogniser = !!m.recogniser;
+				state.sounds = !!m.sounds;
 				state.from = "site";
 				keepCache();
 			} catch (e) {
@@ -122,6 +135,11 @@ export function makeStore(user, onState) {
 					state.progress = c.progress || {};
 					state.checks = c.checks || {};
 					state.attempts = c.attempts || [];
+					state.sessions = c.sessions || {};
+					state.older = c.older || {};
+					state.goal = c.goal || [];
+					state.recogniser = !!c.recogniser;
+					state.sounds = !!c.sounds;
 				}
 				state.from = c ? "cache" : "none";
 				lastError = e.message || String(e);
@@ -130,11 +148,14 @@ export function makeStore(user, onState) {
 			tell();
 		},
 		// op: { t: "progress", key, data } | { t: "attempt", cid, ... } | { t: "check", lang, phrase, s, note, sig, at }
+		//   | { t: "session", sid, day, start, end, seconds, parts, dev } | { t: "goal", list: [{ from, min }] }
 		push(op, delay) {
 			applyLocal(op);
 			// Typing a note sends one change per key: keep only the latest for that phrase.
 			const last = out[out.length - 1];
+			// A growing session is saved every 30 seconds: keep only its latest while it waits.
 			if (op.t === "check" && last && last.t === "check" && last.lang === op.lang && last.phrase === op.phrase && !sending) out[out.length - 1] = op;
+			else if (op.t === "session" && last && last.t === "session" && last.sid === op.sid && !sending) out[out.length - 1] = op;
 			else out.push(op);
 			writeJSON(OUT, out);
 			tell();

@@ -7,21 +7,27 @@ export default [
     ["g10", "Hello (another common way)"],
     ["g3", "Warm hello (very Gulf)"],
     ["g11", "Welcome!"],
+    ["g11f", "Welcome! (to a woman)"],
     ["g4", "Good morning"],
     ["g12", "Reply to good morning"],
     ["g13", "Good evening"],
     ["g5", "How are you?"],
+    ["g5f", "How are you? (to a woman)"],
     ["g14", "How are you? (another way)"],
+    ["g14f", "How are you? (another way, to a woman)"],
     ["g6", "I'm fine, thanks"],
     ["g9", "Goodbye"],
     ["g15", "Reply to goodbye (to a man)"],
+    ["g15f", "Reply to goodbye (to a woman)"],
     ["g16", "Goodbye (another way)"]
   ]},
   { name: "About you", items: [
     ["m1", "Nice to meet you"],
     ["g7", "What's your name?"],
+    ["g7f", "What's your name? (to a woman)"],
     ["m2", "My name is ..."],
     ["m7", "Where are you from?"],
+    ["m7f", "Where are you from? (to a woman)"],
     ["g8", "I'm from South Africa"],
     ["m5", "I'm here for work"],
     ["m3", "I speak a little (the language)"],
@@ -29,17 +35,22 @@ export default [
   ]},
   { name: "Getting by", items: [
     ["b1", "Do you speak English?"],
+    ["b1f", "Do you speak English? (to a woman)"],
     ["b2", "I didn't understand"],
     ["b16", "Can you say that again?"],
+    ["b16f", "Can you say that again? (to a woman)"],
     ["b3", "Slowly, please"],
+    ["b3f", "Slowly, please (to a woman)"],
     ["b7", "What does that mean?"],
     ["b8", "I don't know"],
     ["b17", "Yes"],
     ["b18", "No, thanks"],
     ["b20", "Thanks"],
     ["b4", "Thanks (the everyday way)"],
+    ["b4f", "Thanks (the everyday way, to a woman)"],
     ["b9", "You're welcome"],
     ["b10", "Sorry"],
+    ["b10f", "Sorry (said by a woman)"],
     ["b19", "Never mind / no worries"],
     ["b14", "No problem"],
     ["b5", "Hopefully (God willing)"],
@@ -77,6 +88,7 @@ export default [
     ["s3", "I want this one"],
     ["s4", "I don't want it"],
     ["s1", "Do you have water?"],
+    ["s1f", "Do you have water? (to a woman)"],
     ["s5", "That's all, thanks"],
     ["s6", "Where is the ATM?"],
     ["t3", "Where is the bathroom?"]
@@ -88,17 +100,21 @@ export default [
     ["c5", "No sugar"],
     ["c6", "A little sugar"],
     ["c7", "Delicious"],
-    ["c3", "The bill, please"]
+    ["c3", "The bill, please"],
+    ["c3f", "The bill, please (to a woman)"]
   ]},
   { name: "At work", items: [
     ["w1", "When is the meeting?"],
     ["w5", "Now"],
     ["w2", "One minute"],
     ["w3", "I'm a bit busy"],
+    ["w3f", "I'm a bit busy (said by a woman)"],
     ["w4", "Tomorrow, hopefully"],
     ["w7", "Fine / OK"],
     ["c8", "Thanks for your work"],
+    ["c8f", "Thanks for your work (to a woman)"],
     ["c9", "Reply to 'thanks for your work'"],
+    ["c9f", "Reply to 'thanks for your work' (to a woman)"],
     ["w9", "Thanks for the help"],
     ["w10", "Let's talk later"]
   ]},
@@ -123,6 +139,7 @@ export default [
     ["h18", "In an hour"],
     ["h19", "In half an hour"],
     ["h20", "Sorry, I'm late"],
+    ["h20f", "Sorry, I'm late (said by a woman)"],
     ["h21", "Today"],
     ["h22", "Yesterday"],
     ["h23", "Tomorrow"]
@@ -141,6 +158,7 @@ export default [
     ["d11", "The weekend"],
     ["d12", "Next week"],
     ["d13", "Every day"],
-    ["d14", "See you on Sunday"]
+    ["d14", "See you on Sunday"],
+    ["d14f", "See you on Sunday (to a woman)"]
   ]}
 ];

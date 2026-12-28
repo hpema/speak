@@ -1,6 +1,8 @@
 // Makes the recorded phrase audio for the Speak page from Microsoft's Azure neural voices.
 // Each phrase becomes one MP3 under <out>/<voice>/<id>.mp3, and <out>/manifest.json lists them
 // with the time of each word, so the page can light each word and play a single one.
+// Each phrase's English is recorded too, in one English voice, for Walk to say before the phrase:
+// one clip per distinct English text, named from the text (app/clipname.js).
 //
 // The site runs this: Speak Settings > Make the audio starts speak.audio.run_generator, which passes
 // the key and region from Speak Settings in SPEAK_AZURE_KEY and SPEAK_AZURE_REGION and the site's
@@ -10,7 +12,7 @@
 //
 // Options:
 //   --out <dir>          where the clips and manifest.json go (required)
-//   --only ar,hi         these languages only (ar, hi, gu, fr, es)
+//   --only ar,hi         these languages only (ar, hi, gu, fr, es, and en for the English)
 //   --ids g1,g4          these phrase ids only
 //   --redo               make the clips again even if they look current
 //   --dry                count clips and characters, call nothing
@@ -28,6 +30,7 @@ import sdk from "microsoft-cognitiveservices-speech-sdk";
 
 const APP = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const DATA = path.join(APP, "speak", "speak", "page", "speak", "data");
+const { englishClipId, englishSpoken, englishText } = await import(pathToFileURL(path.join(APP, "speak", "speak", "page", "speak", "app", "clipname.js")).href);
 
 // Which voices to make, per language. The first is the default in the page.
 // Arabic gets two, so a scene's other person can speak in the other voice.
@@ -38,6 +41,8 @@ const PLAN = {
 	fr: ["fr-FR-DeniseNeural"],
 	es: ["es-ES-AlvaroNeural"],
 };
+// The voice for the English of every phrase.
+const EN_VOICE = "en-GB-SoniaNeural";
 
 // ---------- arguments ----------
 const argv = process.argv.slice(2);
@@ -102,7 +107,35 @@ async function loadData() {
 // so it uses question intonation. The page compares clips on the plain words only.
 function spoken(code, p) {
 	const q = /\?/.test(p.en) && !/[?؟]\s*$/.test(p.text);
-	return p.text + (q ? (code === "ar" ? "؟" : "?") : "");
+	return sayWords(code, p).join(" ") + (q ? (code === "ar" ? "؟" : "?") : "");
+}
+// The words as the voice is given them. Gulf ch is written چ, which Azure's Arabic voices skip
+// (باچر came back from a recogniser as بار, 26 Dec), so they get تش, as Arabic writes ch in names.
+function sayWords(code, p) {
+	return code === "ar" ? p.words.map((w) => w.replace(/چ/g, "تش")) : p.words;
+}
+// What a clip remembers of how it was said, when that is not the words themselves: a clip made
+// before the voice got another spelling is made again.
+const saidAs = (code, p) => (code !== "en" && sayWords(code, p).join(" ") !== p.text ? sayWords(code, p).join(" ") : undefined);
+const spokenFor = (code, p) => (code === "en" ? englishSpoken(p.text) : spoken(code, p));
+// The English to record: each distinct English text once, from every language and scene.
+function englishPhrases(phrases) {
+	const seen = new Map(); // clip id -> text
+	const out = [];
+	for (const list of Object.values(phrases))
+		for (const p of list) {
+			if (IDS && !IDS.has(p.id)) continue;
+			const t = englishText(p.en);
+			if (!t) continue;
+			const id = englishClipId(t);
+			if (seen.has(id)) {
+				if (seen.get(id) !== t) say(`Two English texts share the clip name ${id}: "${seen.get(id)}" and "${t}". Only the first is recorded.`);
+				continue;
+			}
+			seen.set(id, t);
+			out.push({ id, words: t.split(/\s+/), text: t, en: t });
+		}
+	return out;
 }
 const xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -227,22 +260,26 @@ async function make() {
 	const { langs, phrases } = await loadData();
 	const codes = langs.map((L) => L.code).filter((c) => PLAN[c] && (!ONLY || ONLY.includes(c)));
 	const m = readManifest();
+	phrases.en = !ONLY || ONLY.includes("en") ? englishPhrases(phrases) : [];
 
-	// The work list: the first voice of each language first, Arabic first.
+	// The work list: the first voice of each language first, Arabic first, then the English,
+	// then the second voices.
 	const order = [];
-	for (let k = 0; k < 2; k++) for (const c of codes) if (PLAN[c][k]) order.push([c, PLAN[c][k]]);
+	for (const c of codes) if (PLAN[c][0]) order.push([c, PLAN[c][0]]);
+	if (phrases.en.length) order.push(["en", EN_VOICE]);
+	for (const c of codes) if (PLAN[c][1]) order.push([c, PLAN[c][1]]);
 	const jobs = [];
 	let chars = 0,
 		total = 0;
 	for (const [code, vid] of order) {
 		const have = m.clips[vid] || {};
 		for (const p of phrases[code]) {
-			if (IDS && !IDS.has(p.id)) continue;
+			if (code !== "en" && IDS && !IDS.has(p.id)) continue;
 			total++;
-			const current = have[p.id] && have[p.id].t === p.text && fs.existsSync(path.join(OUT, vid, p.id + ".mp3"));
+			const current = have[p.id] && have[p.id].t === p.text && have[p.id].s === saidAs(code, p) && fs.existsSync(path.join(OUT, vid, p.id + ".mp3"));
 			if (current && !flag("redo")) continue;
 			jobs.push({ code, vid, p });
-			chars += spoken(code, p).length;
+			chars += spokenFor(code, p).length;
 		}
 	}
 	say(`PLAN ${jobs.length} ${total} ${chars}`);
@@ -251,7 +288,7 @@ async function make() {
 
 	const all = await listVoices();
 	const byName = Object.fromEntries(all.map((v) => [v.ShortName, v]));
-	const planned = Object.values(PLAN).flat();
+	const planned = [...Object.values(PLAN).flat(), EN_VOICE];
 	const pick = {};
 	for (const [, vid] of order) {
 		if (byName[vid]) {
@@ -291,7 +328,7 @@ async function make() {
 		}
 		const vid = v.ShortName;
 		const head = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${v.Locale}"><voice name="${vid}">`;
-		const text = spoken(job.code, job.p);
+		const text = spokenFor(job.code, job.p);
 		const ssml = head + xml(text) + "</voice></speak>";
 		const prefixLen = xml(text).length === text.length ? head.length : 0;
 		let tries = 0,
@@ -305,12 +342,15 @@ async function make() {
 				const r = await speakOnce(ssml);
 				fs.mkdirSync(path.join(OUT, vid), { recursive: true });
 				fs.writeFileSync(path.join(OUT, vid, job.p.id + ".mp3"), r.audio);
-				const t = wordTimes(job.p, prefixLen, r.marks, r.dur);
+				// The English is said whole, never word by word, so it keeps no word times.
+				const t = job.code === "en" ? { w: [], found: 0 } : wordTimes({ words: sayWords(job.code, job.p) }, prefixLen, r.marks, r.dur);
 				const h = crypto.createHash("sha1").update(r.audio).digest("hex").slice(0, 10);
-				(m.clips[vid] = m.clips[vid] || {})[job.p.id] = { t: job.p.text, d: Math.round(r.dur / 1e4) / 1e3, w: t.w, h };
+				const clip = { t: job.p.text, d: Math.round(r.dur / 1e4) / 1e3, w: t.w, h };
+				if (saidAs(job.code, job.p)) clip.s = saidAs(job.code, job.p);
+				(m.clips[vid] = m.clips[vid] || {})[job.p.id] = clip;
 				done++;
 				ok = true;
-				say(`CLIP ${done + failed}/${jobs.length} ${vid} ${job.p.id} ${(r.dur / 1e7).toFixed(1)}s ${t.found}/${job.p.words.length} word marks`);
+				say(`CLIP ${done + failed}/${jobs.length} ${vid} ${job.p.id} ${(r.dur / 1e7).toFixed(1)}s ${job.code === "en" ? "English" : `${t.found}/${job.p.words.length} word marks`}`);
 				if (flag("debug"))
 					say(`  prefix ${prefixLen}, marks ${JSON.stringify(r.marks.map((x) => [x.type, x.text, x.at, +(x.off / 1e7).toFixed(2), +(x.dur / 1e7).toFixed(2)]))}\n  words ${JSON.stringify(t.w)}`);
 			} catch (e) {
@@ -343,10 +383,11 @@ async function make() {
 
 async function voices() {
 	const all = await listVoices();
-	for (const code of Object.keys(PLAN)) {
+	for (const code of [...Object.keys(PLAN), "en"]) {
 		say(`\n${code}:`);
+		const mine = PLAN[code] || [EN_VOICE];
 		all.filter((v) => v.Locale.startsWith(code + "-")).forEach((v) =>
-			say(`  ${PLAN[code].includes(v.ShortName) ? "*" : " "} ${v.ShortName.padEnd(28)} ${v.Gender.padEnd(7)} ${v.LocaleName}`)
+			say(`  ${mine.includes(v.ShortName) ? "*" : " "} ${v.ShortName.padEnd(28)} ${v.Gender.padEnd(7)} ${v.LocaleName}`)
 		);
 	}
 }

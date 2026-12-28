@@ -12,8 +12,10 @@
 
 import { LANGS, LESSONS, SCENES } from "../data/index.js";
 import CSS from "./style.js";
-import { makeStore, newId } from "./store.js";
-import { ONE_LISTENER, SILENT_DB, levelWidth, makeMicCheck, meterOf, micErrorText, micPermission, openMic, recognise, recogniserErrorText, SOUND_DB } from "./mic.js";
+import { callApi, makeStore, newId } from "./store.js";
+import { englishClipId, englishText } from "./clipname.js";
+import { IDLE_MS, dashboardHtml, dayKey, dayPickText, dayTotals, makeClock, withGoal } from "./practice.js";
+import { ONE_LISTENER, SILENT_DB, levelWidth, makeMicCheck, meterOf, micErrorText, micPermission, openMic, recognise, recogniserErrorText, recordTurn, SOUND_DB } from "./mic.js";
 
 const AUDIO_BASE = "/files/speak-audio";
 
@@ -25,6 +27,8 @@ const SHELL = `
       <button data-mode="say">Test me</button>
       <button data-mode="listen">Listening</button>
       <button data-mode="scenes">Scenes</button>
+      <button data-mode="walk">Walk</button>
+      <button data-mode="time" title="Practice time" aria-label="Practice time"><svg class="clk" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span class="tw">Time</span><small class="todaymin"></small></button>
     </nav>
     <button id="optsBtn" aria-expanded="false" title="Language, voice and speed">Gulf Arabic &#9662;</button>
     <button id="micBtn" title="Check the microphone"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg> Mic<i class="dot"></i></button>
@@ -36,15 +40,19 @@ const SHELL = `
     <span class="also" id="also"></span>
   </div>
   <div class="controls">
+    <label>Recogniser <select id="engine"><option value="sounds">Sounds, on the site</option><option value="site">Azure, on the site</option><option value="browser">This browser's</option></select></label>
     <label>Recogniser accent <select id="recLang"></select></label>
     <label>Voice <select id="voice"><option>loading...</option></select></label>
     <label>Speed <input id="rate" type="range" min="0.5" max="1.1" step="0.1" value="0.8"><span id="rateVal">0.8</span></label>
+    <label title="A try at or above this passes: in Say it, Test me, Scenes and Walk">Pass mark <select id="passMark"><option value="60">60%</option><option value="70">70%</option><option value="80">80%</option><option value="90">90%</option><option value="100">100%</option></select></label>
+    <label title="After a try below the pass mark, the phrase plays slowly, then at your speed"><input type="checkbox" id="slowMiss"> Slowly after a miss</label>
     <label class="only-phrases">Show
       <select id="filter">
         <option value="all">All phrases</option>
         <option value="none">Not checked yet</option>
         <option value="fix">Needs fix</option>
         <option value="ok">Speaker OK</option>
+        <option value="hard">Hard ones</option>
       </select>
     </label>
   </div>
@@ -128,6 +136,8 @@ const SHELL = `
 </div>
 <div id="testView" hidden></div>
 <div id="scenesView" hidden></div>
+<div id="walkView" hidden></div>
+<div id="timeView" hidden></div>
 </main>
 <div id="micLive" hidden aria-live="polite">
   <span class="livetext"></span>
@@ -256,7 +266,15 @@ export function startSpeak(hostEl, opts = {}) {
 			readJSON(SET_KEY, {})
 		);
 		if (!LANG[S.learn]) S.learn = "ar";
-		if (!["phrases", "say", "listen", "scenes"].includes(S.mode)) S.mode = "phrases";
+		if (!["phrases", "say", "listen", "scenes", "walk", "time"].includes(S.mode)) S.mode = "phrases";
+		if (!["repeat", "memory"].includes(S.walkStyle)) S.walkStyle = "repeat";
+		if (!["lesson", "shuffle"].includes(S.walkOrder)) S.walkOrder = "lesson";
+		if (typeof S.walkEnglish !== "boolean") S.walkEnglish = true;
+		if (![60, 70, 80, 90, 100].includes(S.walkPass)) S.walkPass = 80; // Walk moves on at this score
+		if (![0, 2, 3, 5, 10].includes(S.walkTries)) S.walkTries = 0; // 0: as many tries as it takes
+		if (typeof S.slowMiss !== "boolean") S.slowMiss = true; // after a try below the pass mark: slowly, then at your speed
+		// Chrome's own recogniser where it can hear the language (Edge cannot do Arabic); Azure on the site otherwise.
+		if (!["sounds", "site", "browser"].includes(S.engine)) S.engine = SR && !IS_EDGE ? "browser" : "site";
 		S.also = (Array.isArray(S.also) ? S.also : []).filter((c) => LANG[c]);
 		S.rec = S.rec || {};
 		S.voice = S.voice || {};
@@ -273,7 +291,8 @@ export function startSpeak(hostEl, opts = {}) {
 		const AUD = audioManifest && Array.isArray(audioManifest.voices) ? audioManifest : { voices: [], clips: {} };
 		AUD.clips = AUD.clips || {};
 		const FILE_VOICES = {}; // language code -> recorded voices, the default first
-		AUD.voices.forEach((v) => (FILE_VOICES[v.code] = FILE_VOICES[v.code] || []).push(v));
+		AUD.voices.forEach((v) => v.code !== "en" && (FILE_VOICES[v.code] = FILE_VOICES[v.code] || []).push(v));
+		const EN_FILE = AUD.voices.find((v) => v.code === "en") || null; // the voice that reads each phrase's English
 		const FILE = "file:"; // S.voice[code] = "file:<voice id>" picks a recorded voice
 		// The first time a language has recorded voices, they become its voice. Later picks are kept.
 		S.fileSeen = S.fileSeen || {};
@@ -310,6 +329,7 @@ export function startSpeak(hostEl, opts = {}) {
 		});
 		function openMicCheck() {
 			if (busy) return;
+			if (WALK) pauseWalk();
 			MIC.open();
 		}
 		const myAudio = {}; // "language:id" -> blob URL of this session's latest recording
@@ -380,6 +400,79 @@ export function startSpeak(hostEl, opts = {}) {
 		const ATT = store.state.attempts;
 		function logAttempt(a) {
 			store.push({ t: "attempt", cid: newId(), at: new Date().toISOString(), acc: $("#recLang").value, dev: navigator.userAgent, ...a });
+			refreshHard();
+		}
+
+		// ---------- the hard ones ----------
+		// A phrase is hard when two of its last three tries at saying it, in Say it, Test me, Scenes
+		// or Walk, came in below the pass mark. It leaves the list once two of its last three reach it.
+		// Worked out from the tries kept on the site, so the phone and the computer agree.
+		const HARD_KINDS = new Set(["practise", "say", "scene", "walk"]);
+		const passMark = () => S.walkPass;
+		// Whether a try reached the pass mark: its score, or with no score (I don't know, a failed
+		// recogniser) the verdict you gave. Nothing heard is no try at the words.
+		function reached(a) {
+			if (a.pct != null) return a.pct >= passMark();
+			if (a.verdict === "got") return true;
+			if (a.verdict === "close" || a.verdict === "missed") return false;
+			return null;
+		}
+		// Phrase id -> its last three tries, oldest first.
+		function lastThree(code) {
+			const by = {};
+			store.state.attempts.forEach((a) => {
+				if (a.code !== code || !HARD_KINDS.has(a.kind)) return;
+				const ok = reached(a);
+				if (ok != null) (by[a.id] = by[a.id] || []).push({ t: Date.parse(a.at) || 0, ok, pct: a.pct });
+			});
+			Object.values(by).forEach((l) => {
+				l.sort((x, y) => x.t - y.t);
+				l.splice(0, Math.max(0, l.length - 3));
+			});
+			return by;
+		}
+		// The hard ones among ids, the hardest first: three misses before two, then the lowest best score.
+		function hardOnes(code, ids) {
+			const by = lastThree(code),
+				out = [];
+			ids.forEach((id) => {
+				const l = by[id],
+					p = entry(code, id);
+				if (!p || !l) return;
+				const misses = l.filter((x) => !x.ok).length;
+				if (misses >= 2) out.push({ id, p, misses, of: l.length, best: Math.max(...l.map((x) => x.pct || 0)) });
+			});
+			return out.sort((x, y) => y.misses - x.misses || x.best - y.best);
+		}
+		const allIds = (code) => LESSONS.flatMap((g, gi) => lessonIds(gi, code));
+		const tickedIds = (kind) => (S.ticks[kind] || LESSONS.map((g, gi) => gi + 1)).flatMap((n) => lessonIds(n - 1, S.learn));
+		const hardText = (h) => `${h.misses} of your last ${h.of} tries came in below ${passMark()}%${h.best ? `; best ${h.best}%` : ""}.`;
+		const HARD_RULE = () =>
+			`A phrase is hard when two of its last three tries, anywhere in the app, came in below the pass mark (${passMark()}%). It leaves the list once two of its last three reach it.`;
+		// Show which phrases are hard: a line on each phrase card, and the counts in Test me and Walk.
+		function refreshHard() {
+			const hard = new Map(hardOnes(S.learn, allIds(S.learn)).map((h) => [h.id, h]));
+			$("#phrasesView")
+				.querySelectorAll(".phrase[data-pid]")
+				.forEach((c) => {
+					const line = c.querySelector(".hardline");
+					if (!line) return;
+					const h = hard.get(c.dataset.pid);
+					c.classList.toggle("is-hard", !!h);
+					line.hidden = !h;
+					line.textContent = h ? "Hard: " + hardText(h) : "";
+				});
+			paintHard();
+			paintTestHard();
+		}
+		function setPass(v) {
+			S.walkPass = v;
+			saveSettings();
+			$("#passMark").value = String(v);
+			const wp = $("#walkView #walkPass");
+			if (wp) wp.value = String(v);
+			refreshHard();
+			if ($("#filter").value === "hard") applyFilter();
 		}
 		function attemptsText(list) {
 			const v = voiceFor(S.learn),
@@ -480,6 +573,14 @@ export function startSpeak(hostEl, opts = {}) {
 			const rec = $("#recLang");
 			rec.innerHTML = L.locales.map(([loc, name]) => `<option value="${loc}">${esc(name)} (${loc})</option>`).join("");
 			rec.value = L.locales.some((x) => x[0] === S.rec[L.code]) ? S.rec[L.code] : L.locales[0][0];
+			const eng = $("#engine"),
+				siteOpt = eng.querySelector('[value="site"]');
+			siteOpt.disabled = !store.state.recogniser;
+			siteOpt.textContent = store.state.recogniser ? "Azure, on the site" : "Azure (not set up on this site)";
+			const soundsOpt = eng.querySelector('[value="sounds"]');
+			soundsOpt.disabled = !store.state.sounds || L.code !== "ar";
+			soundsOpt.textContent = L.code !== "ar" ? "Sounds (Arabic only)" : store.state.sounds ? "Sounds, on the site" : "Sounds (not running on this site)";
+			eng.value = siteEngine() || "browser";
 			$("#keySum").textContent = L.hasTr ? `Sound key: how to read the ${L.short} transliteration` : `Sound key: ${L.short} sounds`;
 			$("#keyTable").innerHTML = L.key.map(([a, b]) => `<tr><td>${esc(a)}</td><td>${esc(b)}</td></tr>`).join("");
 			$("#freeText").textContent = `Say anything in ${L.name} and see what the recogniser heard.`;
@@ -562,6 +663,7 @@ export function startSpeak(hostEl, opts = {}) {
             ${mainBlock(p)}
             <div class="btns">
               <button data-act="listen" data-id="${id}">Listen</button>
+              <button data-act="slow" data-id="${id}">Slowly</button>
               <button class="primary" data-act="say" data-id="${id}">Say it</button>
               <button class="one-listener" data-act="record" data-id="${id}">Record me</button>
               <button data-act="mine" data-id="${id}"${mine ? "" : " disabled"}>Play mine</button>
@@ -571,6 +673,7 @@ export function startSpeak(hostEl, opts = {}) {
           </div>
           ${others}
           <div class="result" id="res-${id}"></div>
+          <div class="hardline" hidden></div>
           <div class="vet">
             <span class="vstat"></span>
             <button data-vet="ok" data-id="${id}">Speaker OK</button>
@@ -590,6 +693,7 @@ export function startSpeak(hostEl, opts = {}) {
 				});
 				root.appendChild(sec);
 			});
+			refreshHard();
 		}
 		const hasMine = (id) => !!myAudio[recKey(id)] || REC_KEYS.has(recKey(id));
 		function refreshMineButtons() {
@@ -601,7 +705,7 @@ export function startSpeak(hostEl, opts = {}) {
 		}
 		// The view on screen: highlighting and word taps look for phrases only there.
 		function viewRoot() {
-			return S.mode === "phrases" ? $("#phrasesView") : S.mode === "scenes" ? $("#scenesView") : $("#testView");
+			return S.mode === "phrases" ? $("#phrasesView") : S.mode === "scenes" ? $("#scenesView") : S.mode === "walk" ? $("#walkView") : $("#testView");
 		}
 		function cardOf(id) {
 			return viewRoot().querySelector(`.phrase[data-pid="${id}"]`);
@@ -634,12 +738,13 @@ export function startSpeak(hostEl, opts = {}) {
 		}
 		function applyFilter() {
 			const f = $("#filter").value;
+			const hard = f === "hard" ? new Set(hardOnes(S.learn, allIds(S.learn)).map((h) => h.id)) : null;
 			R.querySelectorAll("section.group").forEach((sec) => {
 				let shown = 0,
 					phrases = 0;
 				sec.querySelectorAll(".phrase").forEach((c) => {
 					const p = entry(S.learn, c.dataset.pid);
-					const show = f === "all" || (!!p && vetOf(p).s === f);
+					const show = f === "all" || (!!p && (hard ? hard.has(p.id) : vetOf(p).s === f));
 					c.style.display = show ? "" : "none";
 					if (show) shown++;
 					if (show && p) phrases++;
@@ -821,6 +926,14 @@ export function startSpeak(hostEl, opts = {}) {
 				url: `${AUDIO_BASE}/${encodeURIComponent(pick.id)}/${encodeURIComponent(p.id)}.${pick.ext || "mp3"}${c.h ? "?v=" + encodeURIComponent(c.h) : ""}`,
 			};
 		}
+		// The recorded English for a phrase's English text, or null to use the browser's voice.
+		function englishClip(text) {
+			const t = englishText(text),
+				id = englishClipId(t),
+				c = EN_FILE && AUD.clips[EN_FILE.id] && AUD.clips[EN_FILE.id][id];
+			if (!c || c.t !== t) return null;
+			return { v: EN_FILE, c, url: `${AUDIO_BASE}/${encodeURIComponent(EN_FILE.id)}/${id}.mp3${c.h ? "?v=" + encodeURIComponent(c.h) : ""}` };
+		}
 		function fileVoiceLabel(v) {
 			return `${v.name} (${v.place}, ${String(v.gender || "").toLowerCase()}) - recorded`;
 		}
@@ -968,6 +1081,18 @@ export function startSpeak(hostEl, opts = {}) {
 				rate
 			);
 		}
+		// Slowly, then at your speed: after a try below the pass mark (Slowly after a miss), and the Slowly button.
+		const SLOW = 0.75;
+		const slowRate = (rate) => Math.max(0.5, Math.round((rate || +$("#rate").value) * SLOW * 100) / 100);
+		async function speakSlowThenFull(p) {
+			const my = ++chain;
+			await speakPhrase(p, slowRate());
+			if (my !== chain) return false;
+			await sleep(400);
+			if (my !== chain) return false;
+			await speakPhrase(p);
+			return my === chain;
+		}
 		async function speakWord(p, i) {
 			const k = clipFor(p),
 				onWord = (j) => highlight(p.id, p.code, j === -1 ? -1 : i);
@@ -975,7 +1100,9 @@ export function startSpeak(hostEl, opts = {}) {
 			if (span && (await playClip(k, onWord, +$("#rate").value, [Math.max(0, span[0] - 0.04), span[1] + 0.06, i]))) return;
 			return speakWords([p.words[i].t], onWord, p.code);
 		}
-		function speakEnglish(text) {
+		async function speakEnglish(text) {
+			const k = englishClip(text);
+			if (k && (await playClip(k, () => {}, 1))) return;
 			return speakWords(text.split(/\s+/), () => {}, "en", 1);
 		}
 
@@ -1044,7 +1171,9 @@ export function startSpeak(hostEl, opts = {}) {
 				parts.push(s);
 			});
 			if (missing) parts.push(`Edge has online voices for all five languages`);
-			if (!SR) parts.push(`<b class="no">no speech recognition in this browser</b> (recording still works; try Chrome)`);
+			if (useSounds()) parts.push(`<b class="ok">recogniser: the sounds model on the site, against the native recordings</b>`);
+			else if (useSite()) parts.push(`<b class="ok">recogniser: Azure on the site, ${esc($("#recLang").value)}</b>`);
+			else if (!SR) parts.push(`<b class="no">no speech recognition in this browser</b> (recording still works; try Chrome)`);
 			else if (IS_EDGE && S.learn !== "fr" && S.learn !== "es") parts.push(`<b class="no">Edge's recogniser only writes English: use Chrome for Say it</b>`);
 			else {
 				const loc = $("#recLang").value,
@@ -1136,24 +1265,22 @@ export function startSpeak(hostEl, opts = {}) {
 			const L = Math.max(a.length, b.length);
 			return L ? 1 - lev(a, b) / L : 1;
 		}
-		// Share of target words found (fuzzily) in what was heard, or whole-string similarity, whichever is higher.
+		// Letter by letter against the phrase (spaces aside): khams for khamsa is 75%, not a whole word found.
+		// Accepted other spellings come in as their own targets.
 		function score(target, heard, code) {
 			const norm = normFor(code);
-			const t = norm(target),
-				h = norm(heard);
+			const t = norm(target).replace(/ /g, ""),
+				h = norm(heard).replace(/ /g, "");
 			if (!t || !h) return 0;
-			const tw = t.split(" "),
-				hw = h.split(" ");
-			let found = 0;
-			tw.forEach((w) => {
-				if (hw.some((x) => sim(w, x) >= 0.75)) found++;
-			});
-			const words = found / tw.length;
-			const whole = sim(t.replace(/ /g, ""), h.replace(/ /g, ""));
-			return Math.max(words, whole);
+			return sim(t, h);
+		}
+		// The phrase and every way it may be written: Gulf ch (چ) comes back from a recogniser as ك, ج or تش.
+		function targetsOf(p) {
+			const t = [p.text].concat(p.alt);
+			return t.concat(t.filter((x) => /چ/.test(x)).flatMap((x) => [x.replace(/چ/g, "ج"), x.replace(/چ/g, "تش")]));
 		}
 		function bestScore(p, alts) {
-			const targets = [p.text].concat(p.alt);
+			const targets = targetsOf(p);
 			let best = 0,
 				bestText = alts[0] ? alts[0].text : "";
 			alts.forEach((a) =>
@@ -1168,15 +1295,20 @@ export function startSpeak(hostEl, opts = {}) {
 			return { best, bestText };
 		}
 		// The recogniser's view of one try: a score and a suggested verdict, or none if it listened as the wrong language.
-		function judge(p, alts) {
+		function judge(p, alts, pass = 85) {
 			const usable = alts.filter((a) => inScript(p.code, a.text));
 			if (!usable.length) return { pct: null, heard: alts[0].text, wrong: true, suggest: null };
 			const { best, bestText } = bestScore(p, usable);
 			const pct = Math.round(best * 100);
-			return { pct, heard: bestText, wrong: false, suggest: pct >= 85 ? "got" : pct >= 50 ? "close" : "missed" };
+			return { pct, pass, heard: bestText, wrong: false, suggest: pct >= pass ? "got" : pct >= 50 ? "close" : "missed" };
 		}
 		function wrongScriptHtml(heard) {
 			const L = L0();
+			if (useSite())
+				// Azure's Arabic model also knows English, and writes English words for a try it cannot make out.
+				return `<div class="verdict bad">Azure could not make out ${esc(L.name)} words: it wrote English.</div>
+    <div class="heard">${esc(heard)}</div>
+    <div class="tip">Nothing to switch: say it again after the beep, a little slower and clearer.</div>`;
 			return `<div class="verdict bad">It heard English letters, so it listened as English, not ${esc(L.name)}.</div>
     <div class="heard">${esc(heard)}</div>
     <div class="tip">${
@@ -1185,10 +1317,62 @@ export function startSpeak(hostEl, opts = {}) {
 				: `The recogniser in this browser did not switch to ${esc(L.name)}. Try another accent under Recogniser accent, or open this page in Chrome. Mark yourself for now.`
 		}</div>`;
 		}
+		// A try's verdict: from the sounds model when it heard the try, else from the words a recogniser wrote.
+		function judgeTry(p, r, pass = passMark()) {
+			if (!r.sounds) return judge(p, r.alts, pass);
+			const pct = r.sounds.pct;
+			return { pct, pass, heard: soundsText(r.sounds.heard), wrong: false, sounds: r.sounds, suggest: pct >= pass ? "got" : pct >= 50 ? "close" : "missed" };
+		}
+		// The sounds model's Halabi set, written the way the lessons write Arabic.
+		const SOUND = { H: "ḥ", E: "ʿ", x: "kh", g: "gh", q: "q", T: "ṭ", S: "ṣ", D: "ḍ", Z: "ẓ", "<": "ʾ", $: "sh", sh: "sh", "^": "th", th: "th", "*": "dh", aa: "ā", ii: "ī", uu: "ū", A: "a", AA: "ā", AH: "a", I: "i", II: "ī", U: "u", UU: "ū" };
+		const LONG = /^(aa|ii|uu|AA|II|UU)$/;
+		const soundBase = (x) => (x && x.length === 2 && x[0] === x[1] && !LONG.test(x) ? x[0] : x);
+		function soundName(x) {
+			if (!x) return "";
+			if (SOUND[x]) return SOUND[x];
+			const b = soundBase(x);
+			return b !== x ? (SOUND[b] || b).repeat(2) : x;
+		}
+		const soundsText = (list) => (list || []).map(soundName).join(" ");
+		const KEY_TIP = {
+			H: ["ḥ", "ح", "breathe it out hard from deep in the throat, like fogging a mirror; a plain h is too light"],
+			E: ["ʿ", "ع", "squeeze the throat as the vowel starts: it is a sound of its own, not a plain vowel"],
+			x: ["kh", "خ", "scrape the back of the mouth, like the ch in Scottish loch; not a k"],
+			g: ["gh", "غ", "a gargle at the back of the mouth, like a French r"],
+			q: ["q", "ق", "further back than k, deep in the throat"],
+			T: ["ṭ", "ط", "a heavy t: tongue low and back, and the vowel beside it goes dark"],
+			S: ["ṣ", "ص", "a heavy s: tongue low and back, and the vowel beside it goes dark"],
+			D: ["ḍ", "ض", "a heavy d: tongue low and back, and the vowel beside it goes dark"],
+			Z: ["ẓ", "ظ", "a heavy dh: tongue low and back, and the vowel beside it goes dark"],
+		};
+		function soundsHtml(j) {
+			const s = j.sounds,
+				pass = j.pass || 85;
+			const cls = j.pct >= pass ? "good" : j.pct >= 50 ? "mid" : "bad";
+			const words = j.pct >= pass ? "Your sounds match the native." : j.pct >= 50 ? "Close: some sounds differ." : "Many sounds differ.";
+			const cell = (x, st) => `<span class="snd${st.same ? "" : " off"}${st.key ? " key" : ""}">${x ? esc(soundName(x)) : "&nbsp;"}</span>`;
+			const cols = (s.steps || []).map((st) => `<span class="sndcol">${cell(st.want, st)}${cell(st.got, st)}</span>`).join("");
+			const tips = [];
+			// A tip per key sound once the try is near the phrase; for another word altogether they would be noise.
+			(s.raw >= 50 ? s.key_wrong || [] : []).forEach((k) => {
+				const t = KEY_TIP[soundBase(k.want)];
+				if (!t) return;
+				const line = `${t[0]} (${t[1]}): ${k.got ? "you said " + soundName(k.got) : "it was missing"}. ${t[2][0].toUpperCase() + t[2].slice(1)}.`;
+				if (!tips.includes(line)) tips.push(line);
+			});
+			const who = String(s.voice || "").split("-")[2] || "";
+			return `<div class="verdict ${cls}">${words} ${j.pct}%</div>
+    <div class="sndgrid"><span class="sndlab"><span>${esc(who.replace(/Neural$/, "") || "Native")}</span><span>You</span></span>${cols}</div>
+    ${tips.map((t) => `<div class="tip sndtip">${esc(t)}</div>`).join("")}${
+				(s.key_wrong || []).length && s.raw > s.pct ? `<div class="tip">The other sounds come to ${s.raw}%, but a key sound has to be right to pass.</div>` : ""
+			}`;
+		}
 		function judgeHtml(j, alts, dir) {
+			if (j.sounds) return soundsHtml(j);
 			if (j.wrong) return wrongScriptHtml(j.heard);
-			const cls = j.pct >= 85 ? "good" : j.pct >= 50 ? "mid" : "bad";
-			const words = j.pct >= 85 ? "It understood you." : j.pct >= 50 ? "Partly understood." : "Not understood.";
+			const pass = j.pass || 85;
+			const cls = j.pct >= pass ? "good" : j.pct >= 50 ? "mid" : "bad";
+			const words = j.pct >= pass ? "It understood you." : j.pct >= 50 ? "Partly understood." : "Not understood.";
 			return (
 				`<div class="verdict ${cls}">${words} ${j.pct}%</div>
     <div class="tip">It heard:</div><div class="heard" dir="${dir}">${esc(j.heard)}</div>` +
@@ -1212,6 +1396,87 @@ export function startSpeak(hostEl, opts = {}) {
 			if (stream) stream.getTracks().forEach((t) => t.stop());
 			stream = null;
 		}
+		// ---------- the site's recogniser ----------
+		// Azure, through speak.api.recognise: the page records the try itself and sends it. It hears
+		// one-word answers the browser's recogniser drops, and works in any browser, Edge included.
+		// The sounds model (Arabic only) compares your sounds with the native recordings, where Azure
+		// and the browser guess the words. Both on the site work the same way: the page records the try.
+		const siteEngine = () => (S.engine === "sounds" && store.state.sounds && S.learn === "ar" ? "sounds" : S.engine === "site" && store.state.recogniser ? "site" : null);
+		const useSite = () => !!siteEngine();
+		const useSounds = () => siteEngine() === "sounds";
+		let hearCtx = null; // one AudioContext for every try: a phone may refuse a new one later on
+		function audioCtx() {
+			const AC = window.AudioContext || window.webkitAudioContext;
+			if (!AC) return null;
+			if (!hearCtx || hearCtx.state === "closed") hearCtx = new AC();
+			if (hearCtx.state === "suspended") hearCtx.resume().catch(() => {});
+			return hearCtx;
+		}
+		// One try heard by the site. Resolves like recognise(): { alts, error, stages, ... }, plus the
+		// recording as blob and how long the site took (ms).
+		async function hearOnSite(p, { onStage, onLevel, onLive, max = 7000, control } = {}) {
+			let st;
+			try {
+				st = await getStream();
+			} catch (e) {
+				return { alts: null, error: "mic " + e.name, detail: e.message || "" };
+			}
+			const t = await recordTurn(st, { onStage, onLevel, onLive, max, control, ctx: audioCtx() || undefined });
+			const track = st.getAudioTracks()[0],
+				set = track && track.getSettings ? track.getSettings() : {};
+			t.mic = { ec: set.echoCancellation, ns: set.noiseSuppression, agc: set.autoGainControl, rate: set.sampleRate };
+			if (t.aborted) return { alts: null, error: "aborted", stages: t.stages };
+			if (t.error) return { alts: null, error: t.error, stages: t.stages, peak: t.peak };
+			const base = { stages: t.stages, peak: t.peak, blob: t.blob, seconds: t.seconds, liveMs: t.liveMs, mic: t.mic };
+			if (!t.speech) return { alts: null, error: "nothing", ...base };
+			if (onStage) onStage("checking");
+			if (useSounds() && p && p.id) return soundsTry(p, t, base, onStage);
+			if (useSounds() && !store.state.recogniser)
+				return { alts: null, error: "site", detail: "the sounds check compares you with a phrase; for free speech set Recogniser to this browser's", ...base };
+			let res = null,
+				err = "";
+			for (let k = 0; k < 2 && !res; k++) {
+				try {
+					res = await callApi("recognise", { audio: t.wav, locale: $("#recLang").value, hints: p ? targetsOf(p) : [] });
+				} catch (e) {
+					err = e.message || String(e);
+					if (!k) await sleep(800); // a phone in a mall drops a request now and then: once more
+				}
+			}
+			if (!res) return { alts: null, error: "network", detail: err, ...base };
+			if (res.error) return { alts: null, error: "site", detail: res.error, ms: res.ms, ...base };
+			const alts = [];
+			(res.alts || []).forEach((a) =>
+				[a.text, a.lexical].forEach((x) => x && !alts.some((y) => y.text === x) && alts.push({ text: x, conf: a.conf }))
+			);
+			if (!alts.length) return { alts: null, error: "nothing", ms: res.ms, ...base, stages: { ...t.stages, sound: true } };
+			t.stages.words = true;
+			if (onStage) onStage("words");
+			return { alts, error: null, ms: res.ms, ...base };
+		}
+		// The recorded try to the sounds model, with one more go if the request is lost.
+		async function soundsTry(p, t, base, onStage) {
+			let res = null,
+				err = "";
+			for (let k = 0; k < 2 && !res; k++) {
+				try {
+					res = await callApi("sounds", { audio: t.wav, id: p.id });
+				} catch (e) {
+					err = e.message || String(e);
+					if (!k) await sleep(800);
+				}
+			}
+			if (!res) return { alts: null, error: "network", detail: err, ...base };
+			if (res.error) return { alts: null, error: "site", detail: res.error, ms: res.ms, ...base };
+			if (!(res.heard || []).length) return { alts: null, error: "nothing", ms: res.ms, ...base, stages: { ...t.stages, sound: true } };
+			t.stages.words = true;
+			if (onStage) onStage("words");
+			return { alts: [{ text: soundsText(res.heard) }], sounds: res, error: null, ms: res.ms, ...base };
+		}
+		// One try, heard by whichever recogniser is set.
+		function hear(p, o) {
+			return useSite() ? hearOnSite(p, o) : recognise($("#recLang").value, o);
+		}
 		// The bar at the foot of the page while the microphone is open: the level where the page
 		// has the sound itself, and how far the recogniser has come.
 		const LIVE = {
@@ -1234,8 +1499,9 @@ export function startSpeak(hostEl, opts = {}) {
 				i.classList.toggle("hot", db > SOUND_DB);
 			},
 			stage(x) {
-				this.el.querySelector(`.stages [data-s="${x}"]`).classList.add("on");
-				this.say({ open: "Microphone open. Speak now.", sound: "Sound is coming through.", words: "Hearing words." }[x]);
+				const el = this.el.querySelector(`.stages [data-s="${x}"]`);
+				if (el) el.classList.add("on");
+				this.say({ live: "Microphone ready...", open: "Microphone open. Speak now.", sound: "Sound is coming through.", checking: "Checking on the site...", words: "Hearing words." }[x]);
 			},
 			close() {
 				this.el.hidden = true;
@@ -1259,7 +1525,28 @@ export function startSpeak(hostEl, opts = {}) {
 		// One try. Resolves { alts, error, detail, blob, peak, stages }.
 		// A computer records you and runs the recogniser together. A phone gives the microphone to
 		// one of them only (see mic.js), so there the recogniser has it alone and blob is null.
-		async function captureSpeech(onInterim) {
+		async function captureSpeech(onInterim, p) {
+			if (useSite()) {
+				LIVE.open("Opening the microphone...", true);
+				try {
+					const r = await hearOnSite(p, {
+						max: 10000,
+						onStage: (x) => x !== "open" && LIVE.stage(x),
+						onLevel: (db) => LIVE.level(db),
+						onLive: async (ctx) => {
+							await sleep(250); // let the phone finish switching its sound over
+							await tone("cue", ctx);
+							LIVE.stage("open");
+						},
+					});
+					if (r.alts) MIC.markAllowed();
+					return r;
+				} finally {
+					if (ONE_LISTENER) releaseMic();
+					LIVE.close();
+					MIC.readPermission();
+				}
+			}
 			const alone = ONE_LISTENER && SR;
 			let stopRec = async () => null,
 				meter = null;
@@ -1391,7 +1678,7 @@ export function startSpeak(hostEl, opts = {}) {
 			stopSpeech();
 			const r = await captureSpeech((t) => {
 				res.innerHTML = `<div class="tip">Hearing...</div><div class="heard" dir="${dir}">${esc(t)}</div>`;
-			});
+			}, id === "free" ? null : entry(code, id));
 			keepMine(code, id, key, r.blob);
 			if (!r.alts) {
 				res.innerHTML = problemHtml(r);
@@ -1409,10 +1696,11 @@ export function startSpeak(hostEl, opts = {}) {
 				addLog(id, r.alts[0].text, null);
 			} else {
 				const p = entry(code, id),
-					j = judge(p, r.alts);
+					j = judgeTry(p, r);
 				res.innerHTML = judgeHtml(j, r.alts, dir);
 				addLog(id, j.heard + (j.wrong ? " (listened as English)" : ""), j.pct);
 				logAttempt({ kind: "practise", code, id, heard: j.heard, pct: j.pct, wrong: j.wrong || undefined });
+				if (S.slowMiss && j.suggest !== "got") speakSlowThenFull(p);
 			}
 			busy = false;
 			btn.className = "primary";
@@ -1548,12 +1836,13 @@ export function startSpeak(hostEl, opts = {}) {
 		};
 
 		// ---------- modes: Phrases, Test me, Listening, Scenes ----------
+		let WALK = null; // the walk running, if any
 		let ROUND = null,
 			SCENE = null,
 			ASK = null; // ASK: the question on screen, for the keyboard
 		function showMode(reset) {
 			const m = S.mode;
-			R.classList.remove("mode-phrases", "mode-say", "mode-listen", "mode-scenes");
+			R.classList.remove("mode-phrases", "mode-say", "mode-listen", "mode-scenes", "mode-walk", "mode-time");
 			R.classList.add("mode-" + m);
 			$("#modes")
 				.querySelectorAll("button")
@@ -1561,6 +1850,9 @@ export function startSpeak(hostEl, opts = {}) {
 			$("#phrasesView").hidden = m !== "phrases";
 			$("#testView").hidden = !(m === "say" || m === "listen");
 			$("#scenesView").hidden = m !== "scenes";
+			$("#walkView").hidden = m !== "walk";
+			$("#timeView").hidden = m !== "time";
+			if (m !== "walk" && WALK) stopWalk();
 			if (reset) ASK = null;
 			if (reset || (ROUND && ROUND.kind !== m)) {
 				ROUND = null;
@@ -1572,7 +1864,10 @@ export function startSpeak(hostEl, opts = {}) {
 				if (!ROUND) renderTestHome(m);
 			} else if (m === "scenes") {
 				if (!SCENE) renderScenesHome();
-			} else applyFilter();
+			} else if (m === "walk") {
+				if (!WALK) renderWalkHome();
+			} else if (m === "time") renderTime();
+			else applyFilter();
 			setHeadHeight();
 		}
 		$("#modes").onclick = (e) => {
@@ -1609,6 +1904,7 @@ export function startSpeak(hostEl, opts = {}) {
         <div class="phrase" data-pid="${p.id}">${mainBlock(p)}${o.kind === "say" ? othersBlock(p.id, p.en) : ""}</div>
         <div class="btns left" style="margin-top:8px">
           <button data-a="hear">Hear it</button>
+          <button data-a="slow">Hear it slowly</button>
           <button data-a="me" hidden>Hear me</button>
           <button data-a="first" hidden>My first try</button>
         </div>
@@ -1641,8 +1937,14 @@ export function startSpeak(hostEl, opts = {}) {
 						q('[data-a="first"]').dataset.url = first.url;
 						q('[data-a="first"]').title = "Recorded " + first.at.slice(0, 10);
 					}
-					// Play the right version, then your try.
+					// Play the right version (slowly first, after a miss), then your try.
 					const my = ++chain;
+					if (S.slowMiss && suggest !== "got") {
+						await speakPhrase(p, slowRate());
+						if (my !== chain) return;
+						await sleep(400);
+						if (my !== chain) return;
+					}
 					await speakPhrase(p);
 					if (my !== chain || !blobUrl) return;
 					await sleep(350);
@@ -1659,7 +1961,7 @@ export function startSpeak(hostEl, opts = {}) {
 					res.innerHTML = `<div class="tip">Listening... speak now.</div>`;
 					const r = await captureSpeech((t) => {
 						res.innerHTML = `<div class="tip">Hearing...</div><div class="heard" dir="${dir}">${esc(t)}</div>`;
-					});
+					}, p);
 					busy = false;
 					btn.className = "primary";
 					btn.firstChild.textContent = "Say it";
@@ -1673,7 +1975,7 @@ export function startSpeak(hostEl, opts = {}) {
 						if (r.error !== "no-recogniser") reportTry("say", r);
 						j = { pct: null, heard: "(" + r.error + ")", wrong: false, suggest: null };
 					} else {
-						j = judge(p, r.alts);
+						j = judgeTry(p, r);
 						res.innerHTML = judgeHtml(j, r.alts, dir);
 					}
 					reveal(j.suggest);
@@ -1703,6 +2005,10 @@ export function startSpeak(hostEl, opts = {}) {
 					if (act === "hear") {
 						stopSpeech();
 						speakPhrase(p);
+					}
+					if (act === "slow") {
+						stopSpeech();
+						speakSlowThenFull(p);
 					}
 					if (act === "me" && blobUrl) {
 						stopSpeech();
@@ -1810,6 +2116,7 @@ export function startSpeak(hostEl, opts = {}) {
       <div class="tip">${tot.started} started, ${tot.fresh} not tried yet. A round takes the phrases due first, then new ones in lesson order.</div>
       <div class="tools" style="margin:12px 0">
         <button class="primary" id="startRound">Start a round</button>
+        ${kind === "say" ? `<button id="hardRound">The hard ones</button>` : ""}
         <label>Round of <select id="roundSize">${[5, 10, 20].map((n) => `<option${n === S.roundSize ? " selected" : ""}>${n}</option>`).join("")}</select> phrases</label>
         ${kind === "say" ? `<label><input type="checkbox" id="speakPrompt"${S.speakPrompt ? " checked" : ""}> Speak the English prompt aloud</label>` : ""}
       </div>
@@ -1823,6 +2130,9 @@ export function startSpeak(hostEl, opts = {}) {
       </div>
     </div>`;
 			view.querySelector("#startRound").onclick = () => startRound(kind);
+			const hb = view.querySelector("#hardRound");
+			if (hb) hb.onclick = () => startRound(kind, true);
+			paintTestHard();
 			view.querySelector("#roundSize").onchange = (e) => {
 				S.roundSize = +e.target.value;
 				saveSettings();
@@ -1838,6 +2148,7 @@ export function startSpeak(hostEl, opts = {}) {
 					(cb.onchange = () => {
 						S.ticks[kind] = [...view.querySelectorAll("input[data-lesson]:checked")].map((x) => +x.dataset.lesson);
 						saveSettings();
+						paintTestHard();
 					})
 			);
 			view.querySelector("#copyAttempts").onclick = async () => {
@@ -1852,6 +2163,15 @@ export function startSpeak(hostEl, opts = {}) {
 					saveSettings();
 				}
 			};
+		}
+		// The Test me button for the hard ones in the lessons ticked there, with how many.
+		function paintTestHard() {
+			const b = $("#testView #hardRound");
+			if (!b) return;
+			const n = hardOnes(S.learn, tickedIds("say")).length;
+			b.textContent = n ? `The hard ones (${n})` : "No hard ones";
+			b.disabled = !n;
+			b.title = HARD_RULE();
 		}
 		function pickRound(kind, code, lessons, size) {
 			const t = today();
@@ -1870,18 +2190,25 @@ export function startSpeak(hostEl, opts = {}) {
 			rest.sort((a, b) => (a[1].last || "").localeCompare(b[1].last || ""));
 			return shuffle([...due.map((x) => x[0]), ...fresh, ...rest.map((x) => x[0])].slice(0, size));
 		}
-		async function startRound(kind) {
+		async function startRound(kind, hard) {
 			const code = S.learn;
 			const lessons = S.ticks[kind] || LESSONS.map((g, gi) => gi + 1);
-			const queue = pickRound(kind, code, lessons, S.roundSize);
+			// The hard ones: the hardest, a round's worth, in a mixed order.
+			const queue = hard
+				? shuffle(
+						hardOnes(code, tickedIds(kind))
+							.slice(0, S.roundSize)
+							.map((h) => h.id)
+					)
+				: pickRound(kind, code, lessons, S.roundSize);
 			if (!queue.length) {
-				tell("Tick at least one lesson first.");
+				tell(hard ? "No hard ones in the lessons you ticked." : "Tick at least one lesson first.");
 				return;
 			}
 			const base = queue.length;
-			const round = (ROUND = { kind, code, queue: queue.slice(), i: 0, results: [], again: new Set() });
+			const round = (ROUND = { kind, code, hard: !!hard, queue: queue.slice(), i: 0, results: [], again: new Set() });
 			const view = $("#testView");
-			view.innerHTML = `<h2>${KIND[kind].title}</h2>
+			view.innerHTML = `<h2>${KIND[kind].title}${hard ? ": the hard ones" : ""}</h2>
     <div class="card">
       <div class="roundhead"><span id="roundPos"></span><span id="roundLesson"></span><span class="grow"></span><button id="endRound">End round</button></div>
       <div id="askBox"></div>
@@ -1941,7 +2268,7 @@ export function startSpeak(hostEl, opts = {}) {
         <span class="tip" id="roundMsg"></span>
       </div>
     </div>`;
-			view.querySelector("#again").onclick = () => startRound(round.kind);
+			view.querySelector("#again").onclick = () => startRound(round.kind, round.hard);
 			view.querySelector("#back").onclick = () => renderTestHome(round.kind);
 			view.querySelector("#copyRound").onclick = () => copyText(attemptsText(ATT.slice(-round.results.length)), $("#roundMsg"), "Copied. Paste it into the chat.");
 		}
@@ -2072,6 +2399,795 @@ export function startSpeak(hostEl, opts = {}) {
 			);
 		}
 
+		// ---------- Walk: hands-free, round and round the lessons ----------
+		// It plays a phrase, beeps, listens while you say it, plays a tone for how it went, and
+		// moves on, until you stop it. Made for walking about with the screen on: it keeps the
+		// screen awake, and pauses while the screen is off, since the browser's recogniser stops then.
+		// Tries are saved as kind "walk" and leave Test me progress alone.
+		const WALK_STYLES = {
+			repeat: ["Repeat after me", "You hear the English, then the phrase, and say it straight back. Below your score you hear it again and go again."],
+			memory: ["From memory", "You hear the English and say it in the language, then hear the right version. Below your score you go again."],
+		};
+		const TONES = {
+			cue: [[880, 0.16]],
+			got: [[660, 0.1], [990, 0.16]],
+			close: [[700, 0.18]],
+			missed: [[330, 0.25]],
+			nothing: [[300, 0.1], [300, 0.1]],
+		};
+		let toneCtx = null;
+		// A short tune; while the mic is open, played on the recording's own AudioContext (ctx).
+		function tone(kind, ctx) {
+			const AC = window.AudioContext || window.webkitAudioContext;
+			if (!AC) return sleep(0);
+			if (!ctx) {
+				if (!toneCtx || toneCtx.state === "closed") toneCtx = new AC();
+				ctx = toneCtx;
+			}
+			if (ctx.state !== "running") ctx.resume().catch(() => {}); // suspended, or interrupted by the phone
+			let t = ctx.currentTime + 0.02;
+			TONES[kind].forEach(([f, d]) => {
+				const o = ctx.createOscillator(),
+					g = ctx.createGain();
+				o.frequency.value = f;
+				g.gain.setValueAtTime(0.0001, t);
+				g.gain.exponentialRampToValueAtTime(0.25, t + 0.015);
+				g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+				o.connect(g).connect(ctx.destination);
+				o.start(t);
+				o.stop(t + d + 0.02);
+				t += d + 0.05;
+			});
+			return sleep((t - ctx.currentTime) * 1000 + 60);
+		}
+		function walkQueue() {
+			const ids = tickedIds("walk");
+			return S.walkOrder === "shuffle" ? shuffle(ids) : ids;
+		}
+		// The hard ones in the lessons ticked for Walk, the hardest first.
+		const hardQueue = () => hardOnes(S.learn, tickedIds("walk")).map((h) => h.id);
+		// Where the last walk got to, kept on this device, so Continue picks it up. It belongs to the
+		// lessons and order ticked then; tick others and Start begins afresh (tick them back to continue).
+		const walkKey = () => (S.ticks.walk || LESSONS.map((g, gi) => gi + 1)).join(",") + ":" + S.walkOrder;
+		function savedSpot() {
+			const a = S.walkAt;
+			return a && a.code === S.learn && a.key === walkKey() && a.id ? a : null;
+		}
+		// The queue and place to continue at: the same phrase, found again in today's lessons.
+		function spotQueue(a) {
+			const queue = a.queue ? a.queue.filter((id) => entry(S.learn, id)) : walkQueue();
+			let i = queue.indexOf(a.id);
+			if (i < 0) i = Math.max(0, Math.min(a.i || 0, queue.length - 1));
+			return { queue, i };
+		}
+		function keepSpot(w) {
+			if (WALK !== w || w.hard || !w.queue[w.i]) return; // a walk of the hard ones leaves Continue as it was
+			S.walkAt = { code: w.code, key: w.key, id: w.queue[w.i], i: w.i, round: w.round, at: new Date().toISOString(), queue: w.order === "shuffle" ? w.queue : undefined };
+			saveSettings();
+		}
+		function paintWalkStart() {
+			const el = $("#walkView .walkgo");
+			if (!el) return;
+			const a = savedSpot();
+			if (!a) {
+				el.innerHTML = `<button class="primary big" id="walkStart">Start</button>`;
+			} else {
+				const { queue, i } = spotQueue(a),
+					d = new Date(a.at),
+					id = queue[i];
+				el.innerHTML = `<button class="primary big" id="walkGo">Continue</button><button id="walkStart">Start again</button>
+          <div class="tip">From phrase ${i + 1} of ${queue.length}, lesson ${LESSON_OF[id]} ${esc(LESSONS[LESSON_OF[id] - 1].name)}${a.round > 1 ? `, round ${a.round}` : ""}: where you stopped ${dayOf(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}.</div>`;
+				el.querySelector("#walkGo").onclick = () => startWalk(true);
+			}
+			el.querySelector("#walkStart").onclick = () => startWalk(false);
+		}
+		// The next step after a walk: the phrases that keep coming in below the pass mark.
+		function paintHard() {
+			const el = $("#walkView .walkhard");
+			if (!el) return;
+			const list = hardOnes(S.learn, tickedIds("walk")),
+				dir = L0().dir;
+			const how = "In a walk of the hard ones each phrase plays slowly, then at your speed, and the walk ends when none is left.";
+			if (!list.length) {
+				el.innerHTML = `<div class="tip"><b>The hard ones:</b> none in the lessons you ticked. ${HARD_RULE()}</div>`;
+				return;
+			}
+			el.innerHTML = `<div class="btns left"><button id="walkHard">The hard ones (${list.length})</button></div>
+        <details class="hardlist"><summary>Which ones</summary>${list
+					.map((h) => `<div class="hardrow"><span>${esc(h.p.en)}</span><span dir="${dir}">${esc(h.p.text)}</span><span class="tip">${esc(hardText(h))}</span></div>`)
+					.join("")}</details>
+        <div class="tip">${HARD_RULE()} ${how}</div>`;
+			el.querySelector("#walkHard").onclick = () => startWalk(false, true);
+		}
+		function renderWalkHome(last) {
+			const L = L0(),
+				view = $("#walkView");
+			const ticks = S.ticks.walk || LESSONS.map((g, gi) => gi + 1);
+			const lessons = LESSONS.map((g, gi) => {
+				const n = lessonIds(gi, L.code).length;
+				return `<label class="lessonpick"><input type="checkbox" data-lesson="${gi + 1}"${ticks.includes(gi + 1) ? " checked" : ""}${n ? "" : " disabled"}> ${gi + 1} ${esc(g.name)} <span class="tip">${n}</span></label>`;
+			}).join("");
+			view.innerHTML = `
+    <h2>Walk: hands-free practice</h2>
+    ${last ? walkSummary(last) : ""}
+    <div class="card">
+      <div class="btns left walkgo" style="margin-bottom:12px"></div>
+      <div class="walkhard"></div>
+      <div class="walkopts">
+        ${Object.entries(WALK_STYLES)
+					.map(([k, [name, tip]]) => `<label class="walkstyle"><input type="radio" name="walkStyle" value="${k}"${S.walkStyle === k ? " checked" : ""}> <b>${name}</b><span class="tip">${tip}</span></label>`)
+					.join("")}
+        <label><input type="checkbox" id="walkEnglish"${S.walkEnglish ? " checked" : ""}> Hear the English first in Repeat after me</label>
+        <label>Move on at <select id="walkPass">${[60, 70, 80, 90, 100].map((v) => `<option value="${v}"${S.walkPass === v ? " selected" : ""}>${v}%</option>`).join("")}</select></label>
+        <label>Tries <select id="walkTries">${[
+					[0, "as many as it takes"],
+					[2, "2 at most"],
+					[3, "3 at most"],
+					[5, "5 at most"],
+					[10, "10 at most"],
+				]
+					.map(([v, t]) => `<option value="${v}"${S.walkTries === v ? " selected" : ""}>${t}</option>`)
+					.join("")}</select></label>
+        <label>Order <select id="walkOrder"><option value="lesson"${S.walkOrder === "lesson" ? " selected" : ""}>Lesson by lesson</option><option value="shuffle"${S.walkOrder === "shuffle" ? " selected" : ""}>Shuffled</option></select></label>
+      </div>
+      <div class="lessonpicks">${lessons}</div>
+      <p class="tip" style="margin:14px 0 0">Press Start and keep the phone in your hand with the screen on. It plays a phrase, beeps, and listens while you say it.
+        A rising tone means it understood you, one middle note means close, a low note means missed, and two short low notes mean it heard nothing.
+        Below the score you set, it plays the phrase again (slowly, then at your speed, with Slowly after a miss ticked at the top) and you go again, until you reach it or the tries you allow run out; Next skips one you cannot get. The score counts letters, so a word half said is half the score. It goes round and round the lessons you tick until you press Stop, and pauses if it hears nothing three times in a row. These tries do not change your Test me progress.</p>
+      <div class="tip" style="margin-top:8px">Wired earphones work best. Bluetooth earbuds switch to phone-call sound while the microphone is open, so the voice sounds flatter.</div>
+    </div>`;
+			view.querySelectorAll('input[name="walkStyle"]').forEach(
+				(r) =>
+					(r.onchange = () => {
+						S.walkStyle = r.value;
+						saveSettings();
+					})
+			);
+			view.querySelector("#walkEnglish").onchange = (e) => {
+				S.walkEnglish = e.target.checked;
+				saveSettings();
+			};
+			view.querySelector("#walkPass").onchange = (e) => setPass(+e.target.value);
+			view.querySelector("#walkTries").onchange = (e) => {
+				S.walkTries = +e.target.value;
+				saveSettings();
+			};
+			view.querySelector("#walkOrder").onchange = (e) => {
+				S.walkOrder = e.target.value;
+				saveSettings();
+				paintWalkStart();
+			};
+			view.querySelectorAll("input[data-lesson]").forEach(
+				(cb) =>
+					(cb.onchange = () => {
+						S.ticks.walk = [...view.querySelectorAll("input[data-lesson]:checked")].map((x) => +x.dataset.lesson);
+						saveSettings();
+						paintWalkStart();
+						paintHard();
+					})
+			);
+			paintWalkStart();
+			paintHard();
+		}
+		function walkSummary(w) {
+			const t = w.tally,
+				mins = Math.max(1, Math.round((Date.now() - w.started) / 60000));
+			const left = w.hard ? hardQueue().length : 0;
+			return `<div class="card"><div class="bigline">${w.hard ? "The hard ones" : "Walk"} done: ${t.tries} ${t.tries === 1 ? "try" : "tries"} in ${mins} min</div>
+      <div class="tip">${t.got} understood, ${t.close} close, ${t.missed} missed, ${t.nothing} with nothing heard${t.paused ? `; paused ${t.paused} ${t.paused === 1 ? "time" : "times"} when the screen went off` : ""}.</div>
+      ${w.hard ? `<div class="tip">${left ? `${left} still hard.` : "None of the hard ones is left in the lessons you ticked."}</div>` : ""}</div>`;
+		}
+		function startWalk(resume, hard) {
+			if (!SR && !useSite()) return tell("This browser has no speech recogniser. Use Chrome, or set Recogniser to Azure on the site.");
+			const spot = !hard && resume === true && savedSpot();
+			const { queue, i } = spot ? spotQueue(spot) : { queue: hard ? hardQueue() : walkQueue(), i: 0 };
+			if (!queue.length) return tell(hard ? "No hard ones in the lessons you ticked." : "Tick at least one lesson first.");
+			stopSpeech();
+			releaseMic();
+			tone("cue"); // a tap starts the sound, so later tones may play by themselves
+			const w = (WALK = {
+				code: S.learn,
+				style: S.walkStyle,
+				english: S.walkStyle === "memory" || S.walkEnglish,
+				pass: S.walkPass,
+				tries: S.walkTries,
+				hard: !!hard,
+				queue,
+				i,
+				round: (spot && spot.round) || 1,
+				key: walkKey(),
+				order: S.walkOrder,
+				step: 0,
+				paused: false,
+				wake: null,
+				lock: null,
+				rec: {},
+				started: Date.now(),
+				tally: { tries: 0, got: 0, close: 0, missed: 0, nothing: 0, paused: 0 },
+			});
+			drawWalk(w);
+			keepAwake(w);
+			mediaKeys(w);
+			runWalk(w);
+		}
+		async function keepAwake(w) {
+			const el = () => $("#walkView .walkawake");
+			if (!navigator.wakeLock) {
+				if (el()) el().textContent = "This browser cannot keep the screen on: set a longer screen timeout in the phone's settings.";
+				return;
+			}
+			try {
+				if (w.lock && !w.lock.released) return;
+				w.lock = await navigator.wakeLock.request("screen");
+				if (WALK !== w) return w.lock.release();
+				if (el()) el().textContent = "The screen stays on while it runs.";
+			} catch (e) {
+				if (el()) el().textContent = "Could not keep the screen on (" + e.name + "): set a longer screen timeout.";
+			}
+		}
+		// Earbud and lock-screen buttons, where the phone sends them to the page.
+		function mediaKeys(w) {
+			const ms = navigator.mediaSession;
+			if (!ms) return;
+			const set = (a, f) => {
+				try {
+					ms.setActionHandler(a, f);
+				} catch (e) {}
+			};
+			set("pause", () => WALK === w && pauseWalk());
+			set("play", () => WALK === w && resumeWalk());
+			set("nexttrack", () => WALK === w && walkNext());
+			set("previoustrack", () => WALK === w && walkBack());
+		}
+		function clearMediaKeys() {
+			const ms = navigator.mediaSession;
+			if (ms) ["pause", "play", "nexttrack", "previoustrack"].forEach((a) => {
+				try {
+					ms.setActionHandler(a, null);
+				} catch (e) {}
+			});
+		}
+		function drawWalk(w) {
+			$("#walkView").innerHTML = `
+    <h2>Walk: ${esc(WALK_STYLES[w.style][0])}${w.hard ? ", the hard ones" : ""}</h2>
+    <div class="card walk">
+      <div class="roundhead"><span class="walkpos"></span><span class="grow"></span><span class="walktally"></span></div>
+      <div class="walkstage">Starting...</div>
+      <div class="stages walkstages"><span data-s="open">Mic open</span><span data-s="sound">Hears sound</span><span data-s="words">Hears words</span></div>
+      <div class="walkphrase"></div>
+      <div class="walkheard"></div>
+      <div class="walkbtns">
+        <button data-w="back">Back</button>
+        <button data-w="again">Again</button>
+        <button data-w="next">Next</button>
+        <button class="primary" data-w="pause">Pause</button>
+        <button data-w="stop">Stop</button>
+      </div>
+      <div class="tip walkawake"></div>
+    </div>`;
+			$("#walkView .walkbtns").onclick = (e) => {
+				const b = e.target.closest("[data-w]");
+				if (!b || WALK !== w) return;
+				const a = b.dataset.w;
+				if (a === "pause") w.paused ? resumeWalk() : pauseWalk();
+				if (a === "back") walkBack();
+				if (a === "again") walkAgain();
+				if (a === "next") walkNext();
+				if (a === "stop") stopWalk();
+			};
+		}
+		const walkEl = (s) => $("#walkView " + s);
+		function walkSays(text) {
+			const el = walkEl(".walkstage");
+			if (el) el.textContent = text;
+		}
+		function paintWalkTally(w) {
+			const t = w.tally;
+			walkEl(".walktally").innerHTML = `<span class="vg">${t.got}</span> &middot; <span class="vc">${t.close}</span> &middot; <span class="vm">${t.missed + t.nothing}</span>`;
+		}
+		// Cut the phrase in progress short: speech, the recogniser and any wait.
+		function cutStep(w) {
+			w.step++;
+			stopSpeech();
+			if (w.rec.abort) w.rec.abort();
+			if (w.wake) w.wake();
+		}
+		function pauseWalk(byScreen, why) {
+			const w = WALK;
+			if (!w || w.paused) return;
+			w.paused = true;
+			w.byScreen = !!byScreen;
+			if (byScreen) w.tally.paused++;
+			cutStep(w);
+			walkSays(byScreen ? "Paused: the screen went off. It goes on when you turn it back on." : why || "Paused.");
+			const b = walkEl('[data-w="pause"]');
+			if (b) b.textContent = "Go on";
+			if (navigator.mediaSession) navigator.mediaSession.playbackState = "paused";
+		}
+		function resumeWalk() {
+			const w = WALK;
+			if (!w || !w.paused) return;
+			w.paused = false;
+			const b = walkEl('[data-w="pause"]');
+			if (b) b.textContent = "Pause";
+			if (navigator.mediaSession) navigator.mediaSession.playbackState = "playing";
+			if (w.wake) w.wake();
+		}
+		function walkNext() {
+			const w = WALK;
+			if (!w) return;
+			w.i++;
+			cutStep(w);
+			if (w.paused) resumeWalk();
+		}
+		function walkAgain() {
+			const w = WALK;
+			if (!w) return;
+			cutStep(w);
+			if (w.paused) resumeWalk();
+		}
+		// The phrase before this one. On the first phrase of a round it plays that one again.
+		function walkBack() {
+			const w = WALK;
+			if (!w) return;
+			w.i = Math.max(0, w.i - 1);
+			cutStep(w);
+			if (w.paused) resumeWalk();
+		}
+		function stopWalk() {
+			const w = WALK;
+			if (!w) return;
+			WALK = null;
+			cutStep(w);
+			if (w.lock && !w.lock.released) w.lock.release().catch(() => {});
+			clearMediaKeys();
+			if (S.mode === "walk") renderWalkHome(w);
+		}
+		on(document, "visibilitychange", () => {
+			if (!WALK) return;
+			if (document.visibilityState === "hidden") pauseWalk(true);
+			else {
+				keepAwake(WALK); // the browser lets go of the screen when it is hidden
+				if (WALK.paused && WALK.byScreen) resumeWalk();
+			}
+		});
+		// ---------- Walk's player ----------
+		// A phone is hard on a page's sound. Another app's sound (the phone's own voice, the
+		// recogniser's beep) pauses it, and Chrome may start it again later, in the middle of your
+		// turn, where the recogniser hears the recording instead of you. So Walk downloads each
+		// recording before its turn, tells a pause it made from one it did not, and stops every
+		// recording dead before it listens. Each phrase's steps are timed and saved on the site
+		// (Mic reports, source "walk").
+		const WALK_FILES = new Map(); // clip url -> promise of a copy on the phone (an object URL), or null
+		function walkFetch(url) {
+			if (!WALK_FILES.has(url)) {
+				const pr = fetch(url, { credentials: "same-origin" })
+					.then((r) => (r.ok ? r.blob() : null))
+					.then((b) => (b && b.size ? URL.createObjectURL(b) : null))
+					.catch(() => null)
+					.then((u) => {
+						if (!u && WALK_FILES.get(url) === pr) WALK_FILES.delete(url); // try again next time
+						return u;
+					});
+				WALK_FILES.set(url, pr);
+				if (WALK_FILES.size > 40) {
+					const [old, opr] = WALK_FILES.entries().next().value;
+					WALK_FILES.delete(old);
+					opr.then((u) => u && URL.revokeObjectURL(u));
+				}
+			}
+			return WALK_FILES.get(url);
+		}
+		// The recordings a phrase needs in Walk: its English, when that is heard first, and the phrase.
+		function walkClips(w, id) {
+			const p = entry(w.code, id);
+			if (!p) return { p: null, en: null, ph: null };
+			return { p, en: w.english ? englishClip(p.en) : null, ph: clipFor(p) };
+		}
+		function walkPrefetch(k) {
+			[k.en, k.ph].forEach((c) => c && walkFetch(c.url));
+		}
+		// Stop a recording dead: none of its events can run later, and it cannot start again.
+		// A Walk recording still playing reports "stopped", so nothing waits on it for ever.
+		function killAudio(a) {
+			if (!a) return;
+			const end = a.walkEnd;
+			a.walkEnd = null;
+			a.onplaying = a.onpause = a.onended = a.onerror = null;
+			try {
+				a.pause();
+				a.removeAttribute("src");
+				a.load();
+			} catch (e) {
+				/* gone already */
+			}
+			if (currentAudio === a) currentAudio = null;
+			if (end) end("stopped");
+		}
+		// Play one recording. Resolves "ended" once it played to the end, "failed" if it would not
+		// load or play, "interrupted" if the phone took the sound away and did not give it back, or
+		// "stopped" when Walk cut it short (Pause, Again, Next, Stop).
+		async function walkPlay(k, rate, what, log, onWord) {
+			const token = ++speakToken;
+			if (window.speechSynthesis) speechSynthesis.cancel();
+			killAudio(currentAudio);
+			let src = await Promise.race([walkFetch(k.url), sleep(150).then(() => "wait")]);
+			if (src === "wait") {
+				const el = walkEl(".walkstage"),
+					was = el ? el.textContent : "";
+				walkSays("Loading the voice...");
+				log(what + " loading");
+				src = await Promise.race([walkFetch(k.url), sleep(8000).then(() => "slow")]);
+				if (token === speakToken) walkSays(was);
+			}
+			if (token !== speakToken) return "stopped";
+			if (!src || src === "slow") {
+				log(what + (src ? " took over 8 s to load" : " would not load"));
+				return "failed";
+			}
+			return new Promise((resolve) => {
+				const a = (currentAudio = new Audio(src));
+				a.preservesPitch = true;
+				a.defaultPlaybackRate = a.playbackRate = rate;
+				const marks = k.c.w || [];
+				let done = false,
+					began = false,
+					raf = 0,
+					last = null,
+					stall = 0,
+					retry = 0;
+				const mine = () => token === speakToken && currentAudio === a;
+				const end = (how) => {
+					if (done) return;
+					done = true;
+					a.walkEnd = null;
+					clearTimeout(cap);
+					clearTimeout(stall);
+					clearTimeout(retry);
+					cancelAnimationFrame(raf);
+					killAudio(a);
+					if (onWord) onWord(-1);
+					log(what + " " + how);
+					resolve(how);
+				};
+				// No recording runs on past its length and a moment for one interruption.
+				const cap = setTimeout(() => end(began ? "interrupted" : "failed (never started)"), ((k.c.d || 5) / rate) * 1000 + 9000);
+				const tick = () => {
+					if (done || !mine()) return;
+					if (onWord) {
+						let i = 0;
+						for (let j = 0; j < marks.length; j++) if (marks[j] && a.currentTime >= marks[j][0] - 0.03) i = j;
+						if (i !== last) onWord((last = i));
+					}
+					raf = requestAnimationFrame(tick);
+				};
+				a.onplaying = () => {
+					log(what + (began ? " playing again" : " playing"));
+					began = true;
+					clearTimeout(stall);
+					clearTimeout(retry);
+					cancelAnimationFrame(raf);
+					raf = requestAnimationFrame(tick);
+				};
+				a.onended = () => end("ended");
+				a.onerror = () => end("failed");
+				a.onpause = () => {
+					if (done || a.ended) return; // at the end, pause comes just before ended
+					if (!mine()) return end("stopped");
+					// Not ours: the phone gave the sound to something else for a moment. Ask for it back
+					// once; if it stays away, give up on this recording rather than let it play later.
+					log(`${what} paused by the phone at ${a.currentTime.toFixed(1)} s`);
+					clearTimeout(stall);
+					clearTimeout(retry);
+					retry = setTimeout(() => !done && a.paused && a.play().catch(() => {}), 700);
+					stall = setTimeout(() => end("interrupted"), 5000);
+				};
+				a.walkEnd = end;
+				a.play().catch((e) => {
+					// A pause from outside before the sound began also cancels play(): the pause
+					// handler above has already asked for the sound back, so leave it to that.
+					if (e.name === "AbortError" && !done && mine() && a.paused) return log(`${what} start cut off by the phone`);
+					end(`failed (${e.name})`);
+				});
+			});
+		}
+		// The browser's own voice, for what has no recording. It gets a time limit and is silenced
+		// after it, so a phone voice that is slow to start cannot speak in your turn.
+		async function walkTts(words, code, rate, what, log, onWord) {
+			log(what + " browser voice");
+			const how = await Promise.race([
+				speakWords(words, onWord || (() => {}), code, rate).then(() => "ended"),
+				sleep(3000 + words.join(" ").length * 110).then(() => "cut at the time limit"),
+			]);
+			speakToken++;
+			if (window.speechSynthesis) speechSynthesis.cancel();
+			log(what + " " + how);
+			return how;
+		}
+
+		const WALK_STUCK_MS = 120000; // no single step (a play, a try) takes this long; a pause cuts the phrase, so it never counts
+		async function runWalk(w) {
+			while (WALK === w) {
+				if (w.paused) {
+					await new Promise((res) => (w.wake = res));
+					w.wake = null;
+					continue;
+				}
+				if (w.i >= w.queue.length) {
+					w.queue = w.hard ? hardQueue() : walkQueue();
+					w.i = 0;
+					w.round++;
+					if (!w.queue.length) {
+						stopWalk(); // every hard one reached the pass mark
+						break;
+					}
+				}
+				const step = ++w.step;
+				let dog = 0;
+				w.beat = Date.now();
+				const how = await Promise.race([walkOne(w, step).then(() => "done"), new Promise((res) => (dog = setInterval(() => Date.now() - w.beat > WALK_STUCK_MS && res("stuck"), 2000)))]);
+				clearInterval(dog);
+				if (WALK !== w) break;
+				if (how === "stuck" && w.step === step) {
+					// Something never answered. Say so, save what it got to, and go on with the next one.
+					if (w.cur) w.cur.fail("stuck for 2 minutes");
+					cutStep(w);
+					w.i++;
+					walkSays("That one got stuck: moving on.");
+					await sleep(1500);
+					continue;
+				}
+				if (w.fails >= 5) {
+					const why = w.lastFail;
+					stopWalk();
+					return tell(`Walk stopped: five phrases in a row went wrong (${why}). The Mic reports on the site show each step.`);
+				}
+				if (w.step === step) w.i++;
+			}
+		}
+		// One phrase. Every await checks it was not cut short (Pause, Again, Next, Stop).
+		async function walkOne(w, step) {
+			const alive = () => WALK === w && w.step === step;
+			const wait = (ms) =>
+				new Promise((res) => {
+					const t = setTimeout(res, ms);
+					w.wake = () => {
+						clearTimeout(t);
+						res();
+					};
+				});
+			const id = w.queue[w.i],
+				k = walkClips(w, id),
+				p = k.p,
+				L = LANG[w.code];
+			const memory = w.style === "memory";
+			// The step log for the site: milliseconds since the phrase began, and what happened.
+			const rep = (w.cur = { t0: Date.now(), tl: [], issues: [], heard: [], sent: false });
+			const log = (s) => rep.tl.push(`${Date.now() - rep.t0} ${s}`);
+			rep.fail = (why) => {
+				rep.issues.push(why);
+				w.fails = (w.fails || 0) + 1;
+				w.lastFail = why;
+				rep.send(why);
+			};
+			rep.send = (how) => {
+				if (rep.sent) return;
+				rep.sent = true;
+				log(how);
+				reportMic({
+					source: "walk",
+					ok: !rep.issues.length,
+					problem: rep.issues.join(", "),
+					mic: "",
+					peak: null,
+					heard: rep.heard.join(" | "),
+					details: {
+						id,
+						style: w.style,
+						round: w.round,
+						english: k.en ? "recorded" : w.english ? "browser voice" : "off",
+						phrase: k.ph ? k.ph.v.id : "browser voice",
+						oneListener: ONE_LISTENER,
+						steps: rep.tl,
+					},
+				});
+			};
+			log(`${id} ${p ? p.en : "(no such phrase)"}`);
+			keepSpot(w);
+			walkPrefetch(k);
+			const nextId = w.queue[w.i + 1];
+			if (nextId) walkPrefetch(walkClips(w, nextId));
+			let bad = ""; // a fault that, five phrases in a row, stops the walk
+			try {
+				if (!p) throw new Error(`no phrase ${id} in ${w.code}`);
+				walkEl('[data-w="back"]').disabled = w.i === 0;
+				walkEl(".walkpos").textContent = `${w.i + 1} of ${w.queue.length} · lesson ${LESSON_OF[id]} ${LESSONS[LESSON_OF[id] - 1].name}${w.round > 1 ? ` · round ${w.round}` : ""}`;
+				const box = walkEl(".walkphrase");
+				box.innerHTML = memory
+					? `<div class="prompt">${esc(p.en)}</div><div class="phrase" data-pid="${p.id}" hidden>${mainBlock(p)}</div>`
+					: `<div class="phrase" data-pid="${p.id}">${mainBlock(p)}</div>`;
+				const reveal = () => box.querySelector(".phrase").removeAttribute("hidden");
+				walkEl(".walkheard").innerHTML = "";
+				paintWalkTally(w);
+				if (navigator.mediaSession && window.MediaMetadata)
+					try {
+						navigator.mediaSession.metadata = new MediaMetadata({ title: p.en, artist: "Speak: " + L.name });
+					} catch (e) {}
+				const rate = +$("#rate").value,
+					onWord = (i) => highlight(p.id, p.code, i);
+				// The phrase, with one more go if the phone cut it off.
+				const sayPhrase = async (what, speed = rate) => {
+					w.beat = Date.now();
+					let how = "";
+					for (let n = 0; n < 2 && alive(); n++) {
+						how = k.ph ? await walkPlay(k.ph, speed, what, log, onWord) : await walkTts(p.words.map((x) => x.t), p.code, speed, what, log, onWord);
+						if (how !== "interrupted" || !alive()) break;
+						rep.issues.push(what + " interrupted");
+						walkSays("The sound was cut off: once more...");
+					}
+					return how;
+				};
+				// Slowly, then at your speed: the hard ones from the first listen, any phrase after a miss.
+				const sayTwice = async (what, says) => {
+					walkSays(says);
+					const how = await sayPhrase(what + " slowly", slowRate(rate));
+					if (!alive() || how !== "ended") return how;
+					await wait(400);
+					if (!alive()) return "stopped";
+					walkSays("At your speed:");
+					return sayPhrase(what);
+				};
+				const listen = async (n) => {
+					killAudio(currentAudio); // nothing may play while it listens
+					if (window.speechSynthesis) speechSynthesis.cancel();
+					if (useSite())
+						try {
+							await getStream(); // open before the beep, so a word said straight after it is kept whole
+						} catch (e) {
+							/* hear() reports it */
+						}
+					w.beat = Date.now();
+					const turn = n === 1 ? "Your turn: say it now." : n === 2 ? "Your turn again: say it now." : `Your turn again (try ${n}): say it now.`;
+					if (!useSite()) {
+						await wait(250);
+						if (!alive()) return null;
+						await tone("cue");
+						if (!alive()) return null;
+						walkSays(turn);
+					} else walkSays("Getting the microphone ready...");
+					walkEl(".walkstages").querySelectorAll("span").forEach((x) => x.classList.remove("on"));
+					if (n > 1) walkEl(".walkheard").innerHTML = "";
+					log(`listening (${n})${useSite() ? " for the site" : ""}`);
+					const r = await hear(p, {
+						max: 7000,
+						control: w.rec,
+						onLive: async (ctx) => {
+							if (!alive()) return;
+							await sleep(250); // let the phone finish switching its sound over
+							await tone("cue", ctx);
+							log("beep");
+							if (alive()) walkSays(turn);
+						},
+						onStage: (x) => {
+							log("mic " + x);
+							const el = walkEl(`.walkstages [data-s="${x}"]`);
+							if (el) el.classList.add("on");
+							if (x === "checking" && alive()) walkSays("Checking...");
+						},
+						onInterim: (t) => alive() && (walkEl(".walkheard").innerHTML = `<div class="heard" dir="${L.dir}">${esc(t)}</div>`),
+					});
+					w.rec.abort = null;
+					w.beat = Date.now();
+					if (useSite() && ONE_LISTENER) releaseMic(); // earbuds go back to full sound for the next phrase
+					if (r.liveMs != null) log(`the mic gave sound after ${r.liveMs} ms`);
+					if (r.mic && n === 1) log(`mic processing: echo cancelling ${r.mic.ec}, noise suppression ${r.mic.ns}, auto gain ${r.mic.agc}, ${r.mic.rate} Hz`);
+					if (r.seconds != null) log(`sent ${r.seconds.toFixed(1)} s${r.ms ? `, the site took ${r.ms.total} ms` : ""}`);
+					if (!alive()) return null;
+					let j = null,
+						kind = "nothing";
+					const failed = !!(r.error && r.error !== "nothing");
+					if (r.alts) {
+						j = judgeTry(p, r, w.pass);
+						kind = j.suggest || "missed";
+						walkEl(".walkheard").innerHTML = judgeHtml(j, r.alts, L.dir) + (kind === "got" ? "" : `<div class="tip">It moves on at ${w.pass}%.</div>`);
+						rep.heard.push(r.alts[0].text);
+					} else {
+						walkEl(".walkheard").innerHTML =
+							r.error === "nothing" ? `<div class="verdict bad">Nothing heard.</div>` : `<div class="verdict bad">Recogniser error: ${esc(r.error)}</div><div class="tip">${recogniserErrorText(r.error)}</div>`;
+						if (failed) {
+							rep.issues.push("recogniser " + r.error);
+							reportTry("say", r);
+						}
+					}
+					log(`try ${n}: ${failed ? "error " + r.error : kind}${j ? ` ${j.pct}% "${r.alts[0].text}"` : ""}${r.sounds ? ` (sounds vs ${r.sounds.voice === "both" ? "both natives" : String(r.sounds.voice).split("-")[2]}, raw ${r.sounds.raw}%, dtw ${r.sounds.dtw}, key wrong ${(r.sounds.key_wrong || []).map((k) => k.want + ">" + (k.got || "none")).join(" ") || "none"}, model heard: ${(r.sounds.raw_heard || []).join(" ")})` : ""}`);
+					w.tally.tries++;
+					w.tally[kind]++;
+					paintWalkTally(w);
+					logAttempt({ kind: "walk", code: w.code, id, heard: j ? j.heard : "(" + r.error + ")", pct: j ? j.pct : null, wrong: (j && j.wrong) || undefined });
+					walkSays(failed ? "The recogniser failed." : { got: "Understood.", close: "Close.", missed: "Missed.", nothing: "Nothing heard." }[kind]);
+					await tone(kind);
+					return { kind, failed };
+				};
+
+				if (w.english) {
+					walkSays(memory ? `Say it in ${L.name}...` : "In English...");
+					const how = k.en ? await walkPlay(k.en, 1, "English", log) : await walkTts(p.en.split(/\s+/), "en", 1, "English", log);
+					if (!alive()) return;
+					if (how !== "ended" && how !== "stopped") rep.issues.push("English " + how); // go on: the phrase matters more
+				}
+				if (!memory) {
+					if (w.english) await wait(350);
+					if (!alive()) return;
+					let how;
+					if (w.hard) how = await sayTwice("phrase", "Listen, slowly...");
+					else {
+						walkSays("Listen...");
+						how = await sayPhrase("phrase");
+					}
+					if (!alive()) return;
+					if (how !== "ended") {
+						// Never listen for a phrase you did not hear.
+						rep.issues.push((bad = "phrase " + how));
+						walkSays("The recording would not play: moving on.");
+						await wait(1500);
+						return;
+					}
+				}
+				// Try after try, with the phrase again in between, until it scores the pass mark or the tries run out.
+				let quiet = 0;
+				for (let n = 1; ; n++) {
+					const r = await listen(n);
+					if (!r) return;
+					if (r.failed) {
+						bad = rep.issues[rep.issues.length - 1];
+						reveal();
+						await wait(3000); // a failing recogniser must not race round the list
+						return;
+					}
+					quiet = r.kind === "nothing" ? quiet + 1 : 0;
+					const more = r.kind !== "got" && (!w.tries || n < w.tries);
+					if (more && quiet >= 3) {
+						// Nobody is speaking: the phone may be in a pocket. Wait for the walker, not round and round.
+						log("nothing heard three times: paused");
+						pauseWalk(false, "Paused: nothing heard three times in a row. Press Go on when you are ready.");
+						return;
+					}
+					if (!more && !(memory && n === 1)) break;
+					reveal();
+					await wait(300);
+					if (!alive()) return;
+					let how;
+					if ((S.slowMiss || w.hard) && (r.kind === "close" || r.kind === "missed")) how = await sayTwice("phrase again", memory ? "The right version, slowly:" : "Once more, slowly:");
+					else {
+						walkSays(memory ? "The right version:" : "Once more:");
+						how = await sayPhrase("phrase again");
+					}
+					if (!alive()) return;
+					if (how !== "ended") {
+						rep.issues.push("phrase again " + how);
+						break;
+					}
+					if (!more) break;
+				}
+				await wait(900);
+			} catch (e) {
+				const msg = (e && e.message) || String(e);
+				log("error " + msg);
+				walkSays(`Something went wrong (${msg}): moving on.`);
+				rep.fail("error: " + msg);
+				await sleep(2000);
+				return;
+			} finally {
+				if (!rep.sent) {
+					if (bad) {
+						w.fails = (w.fails || 0) + 1;
+						w.lastFail = bad;
+					} else if (alive()) w.fails = 0;
+					rep.send(WALK !== w ? "stopped" : w.paused ? (w.byScreen ? "paused: the screen went off" : "paused") : w.step !== step ? "cut short (Again or Next)" : "done");
+				}
+			}
+		}
+
 		// ---------- wiring ----------
 		on(R, "click", async (e) => {
 			if (e.target.closest('[data-mic="open"]')) return openMicCheck();
@@ -2102,6 +3218,7 @@ export function startSpeak(hostEl, opts = {}) {
 				chain++;
 				speakPhrase(p);
 			}
+			if (act === "slow" && p) speakSlowThenFull(p);
 			if (act === "hear") {
 				chain++;
 				speakPhrase(entry(b.dataset.lang, id));
@@ -2157,6 +3274,11 @@ export function startSpeak(hostEl, opts = {}) {
 			saveSettings();
 			redraw();
 		};
+		$("#engine").onchange = (e) => {
+			S.engine = e.target.value;
+			saveSettings();
+			updateStatus();
+		};
 		$("#recLang").onchange = (e) => {
 			S.rec[S.learn] = e.target.value;
 			saveSettings();
@@ -2176,6 +3298,13 @@ export function startSpeak(hostEl, opts = {}) {
 			saveSettings();
 		};
 		$("#filter").onchange = applyFilter;
+		$("#passMark").value = String(S.walkPass);
+		$("#passMark").onchange = (e) => setPass(+e.target.value);
+		$("#slowMiss").checked = S.slowMiss;
+		$("#slowMiss").onchange = (e) => {
+			S.slowMiss = e.target.checked;
+			saveSettings();
+		};
 		// On a phone the language, voice and speed controls fold away behind one button,
 		// so the banner that stays on screen is only the modes and the lessons.
 		$("#optsBtn").onclick = () => {
@@ -2196,6 +3325,7 @@ export function startSpeak(hostEl, opts = {}) {
 		// some time after the route changes, so watch for the page itself losing its size.
 		const gone = new ResizeObserver(() => {
 			if (dead || visible()) return;
+			if (WALK) stopWalk();
 			MIC.close();
 			if (stopRecording) stopRecording();
 			stopSpeech();
@@ -2204,10 +3334,60 @@ export function startSpeak(hostEl, opts = {}) {
 		gone.observe(R);
 		destroyHooks.push(() => gone.disconnect());
 		destroyHooks.push(() => {
+			if (WALK) stopWalk();
 			MIC.close();
 			stopSpeech();
 			releaseMic();
 		});
+
+		// ---------- practice time ----------
+		// Every bit of time in use counts (practice.js says what counts). A touch, a key or a scroll
+		// anywhere marks the page in use; desk pages around it do not count, as the page is not on screen.
+		let lastUse = Date.now();
+		["pointerdown", "keydown", "wheel", "touchstart", "input"].forEach((t) => on(document, t, () => (lastUse = Date.now()), { capture: true, passive: true }));
+		on(window, "scroll", () => (lastUse = Date.now()), { capture: true, passive: true });
+		const soundOn = () => !!(currentAudio && !currentAudio.paused && !currentAudio.ended) || !!(window.speechSynthesis && speechSynthesis.speaking);
+		const inUse = () => !dead && visible() && document.visibilityState === "visible" && S.mode !== "time" && (!!(WALK && !WALK.paused) || soundOn() || busy || Date.now() - lastUse < IDLE_MS);
+		const CLOCK = makeClock({ store, inUse, part: () => (WALK ? "walk" : S.mode), onTick: paintToday });
+		destroyHooks.push(() => CLOCK.stop());
+		on(document, "visibilitychange", () => document.visibilityState === "hidden" && CLOCK.save());
+		on(window, "pagehide", () => CLOCK.save());
+		if (!store.state.goal.length) store.push({ t: "goal", list: withGoal([], dayKey(new Date()), 60) }); // an hour a day, from the first day
+		// The store with the session still growing, which is saved every 30 seconds.
+		function liveState() {
+			const cur = CLOCK.current(),
+				st = store.state;
+			if (!cur || !cur.seconds) return st;
+			return { ...st, sessions: { ...st.sessions, [cur.sid]: { sid: cur.sid, day: cur.day, start: cur.start, end: cur.end, seconds: cur.seconds, parts: { ...cur.parts } } } };
+		}
+		// Today's minutes on the Time button.
+		function paintToday() {
+			const el = $("#modes .todaymin");
+			if (!el) return;
+			const s = dayTotals(liveState())[dayKey(new Date())] || 0;
+			const t = !s ? "" : s < 60 ? `${s}s` : `${Math.floor(s / 60)}m`;
+			if (el.textContent !== t) el.textContent = t;
+		}
+		function renderTime() {
+			const view = $("#timeView"),
+				st = liveState(),
+				today = dayKey(new Date());
+			view.innerHTML = dashboardHtml(st, today, CLOCK.current());
+			const pick = (d) => {
+				view.querySelectorAll(".pcol").forEach((c) => c.classList.toggle("picked", c.dataset.day === d));
+				view.querySelector(".pday-pick").textContent = dayPickText(st, d);
+			};
+			pick(today);
+			view.querySelectorAll(".pcol").forEach((c) => {
+				c.onmouseenter = c.onfocus = c.onclick = () => pick(c.dataset.day);
+			});
+			view.querySelector(".pplot").onmouseleave = () => pick(today);
+			view.querySelector("#goalMin").onchange = (e) => {
+				store.push({ t: "goal", list: withGoal(store.state.goal, today, +e.target.value) });
+				renderTime();
+			};
+		}
+		paintToday();
 
 		renderControls();
 		paintControls();
@@ -2228,7 +3408,7 @@ export function startSpeak(hostEl, opts = {}) {
 			})
 			.catch(() => {});
 		// For tests and for a look from the console: the page's state, read-only use.
-		R.__speak = { S, store, AUD, entry, clipFor, stats };
+		R.__speak = { S, store, AUD, entry, clipFor, englishClip, stats, clock: CLOCK };
 	}
 
 	async function loadManifest() {

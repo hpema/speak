@@ -113,10 +113,19 @@ export const levelWidth = (db) => Math.max(0, Math.min(100, ((db + 70) / 60) * 1
 // One run of the browser's speech recogniser, with the mic to itself or not as the caller chose.
 // onStage gets "open", "sound" and "words" as they happen, so the page can show how far it came.
 // Resolves { alts, error, stages }.
-export function recognise(lang, { onInterim, onStage, max = 10000 } = {}) {
+// control, if given, gets abort() to cut the run short.
+export function recognise(lang, { onInterim, onStage, max = 10000, control } = {}) {
 	const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 	return new Promise((resolve) => {
 		const rec = new SR();
+		if (control)
+			control.abort = () => {
+				err = err || "aborted";
+				try {
+					rec.abort();
+				} catch (e) {}
+				rec.onend();
+			};
 		rec.lang = lang;
 		rec.interimResults = true;
 		rec.maxAlternatives = 5;
@@ -184,15 +193,192 @@ export function recognise(lang, { onInterim, onStage, max = 10000 } = {}) {
 	});
 }
 
+// ---------- a try for the site's recogniser ----------
+// The page records the try itself and the site has Azure hear it (speak.api.recognise). It
+// listens until you have spoken and then been quiet for a second, so a one-word answer is kept
+// whole: the browser's recogniser drops those as noise. The first quarter second sets how loud
+// the room is, and speech has to stand out from it.
+// A phone takes a moment to give a page its microphone (with Bluetooth earbuds, a second or more
+// while they switch to call sound), and sound played in that moment is lost. So it waits for real
+// sound from the mic, then calls onLive(ctx), which plays the beep through the recording's own
+// audio, and listens from the end of it. Nothing before the beep is kept.
+// Resolves { wav (base64), blob, seconds, speech, peak, stages, liveMs }, or { error } if no sound came.
+// control, if given, gets abort(); ctx is an AudioContext to use (else one of its own).
+export function recordTurn(stream, { onStage, onLevel, onLive, max = 7000, wait = 5000, control, ctx } = {}) {
+	return new Promise((resolve) => {
+		const AC = window.AudioContext || window.webkitAudioContext;
+		const own = !ctx;
+		const stages = { open: false, sound: false, words: false };
+		if (!AC) return resolve({ error: "no-audio", stages });
+		ctx = ctx || new AC();
+		if (ctx.state === "suspended") ctx.resume().catch(() => {});
+		const rate = ctx.sampleRate;
+		const src = ctx.createMediaStreamSource(stream);
+		const proc = ctx.createScriptProcessor(2048, 1, 1);
+		const mute = ctx.createGain(); // the processor runs only when it reaches the speakers: silently
+		mute.gain.value = 0;
+		const bufs = [];
+		let armed = !onLive,
+			arming = false,
+			liveMs = null,
+			total = 0,
+			floor = 0,
+			loud = 0,
+			quiet = 0,
+			start = -1,
+			peak = -120,
+			done = false;
+		const finish = (how) => {
+			if (done) return;
+			done = true;
+			clearTimeout(guard);
+			clearTimeout(liveGuard);
+			proc.onaudioprocess = null;
+			try {
+				src.disconnect();
+				proc.disconnect();
+				mute.disconnect();
+			} catch (e) {}
+			if (own) ctx.close().catch(() => {});
+			if (control) control.abort = null;
+			if (how === "aborted") return resolve({ aborted: true, stages });
+			if (!total) return resolve({ error: "no-audio", stages, peak });
+			// Speech, or at least sound, goes to the site; a try with nothing in it does not.
+			const speech = start >= 0 || peak > SOUND_DB;
+			const from = Math.max(0, (start >= 0 ? start : 0) - Math.round(rate * 0.4));
+			const bytes = wav16k(bufs, total, rate, from);
+			resolve({ wav: base64(bytes), blob: new Blob([bytes], { type: "audio/wav" }), seconds: (bytes.length - 44) / 32000, speech, heardStart: start >= 0, peak, stages, liveMs });
+		};
+		const t0 = performance.now();
+		// The beep, once sound is really coming in (or after 1.5 s, whatever comes). Then it listens.
+		const arm = () => {
+			if (arming || done) return;
+			arming = true;
+			liveMs = Math.round(performance.now() - t0);
+			if (onStage) onStage("live");
+			Promise.resolve()
+				.then(() => onLive(ctx))
+				.catch(() => {})
+				.then(() => {
+					if (done) return;
+					armed = true;
+					clearTimeout(guard);
+					guard = setTimeout(() => finish(total ? "max" : "none"), max + 2000);
+				});
+		};
+		// A phone that never runs the processor must not leave the page waiting.
+		let guard = setTimeout(() => finish(total ? "max" : "none"), max + 4000);
+		const liveGuard = onLive ? setTimeout(arm, 1500) : 0;
+		proc.onaudioprocess = (e) => {
+			if (done) return;
+			const x = e.inputBuffer.getChannelData(0);
+			if (!armed) {
+				// Exact silence is a mic not yet connected; any real mic has some hiss.
+				let pk = 0;
+				for (let i = 0; i < x.length; i++) pk = Math.max(pk, Math.abs(x[i]));
+				if (pk > 3e-5) {
+					clearTimeout(liveGuard);
+					arm();
+				}
+				return;
+			}
+			bufs.push(new Float32Array(x));
+			total += x.length;
+			let sum = 0;
+			for (let i = 0; i < x.length; i++) sum += x[i] * x[i];
+			const db = sum ? Math.max(-120, 10 * Math.log10(sum / x.length)) : -120;
+			if (db > peak) peak = db;
+			if (onLevel) onLevel(db, peak);
+			if (!stages.open) {
+				stages.open = true;
+				if (onStage) onStage("open");
+			}
+			const ms = (total / rate) * 1000;
+			if (ms <= 250) {
+				floor = ms <= (x.length / rate) * 1000 ? db : Math.min(floor, db); // the quietest moment
+				return;
+			}
+			const gate = Math.min(-25, Math.max(SOUND_DB, floor + 12));
+			if (db > gate) {
+				loud += x.length;
+				quiet = 0;
+			} else {
+				quiet += x.length;
+				if (start < 0) loud = 0;
+			}
+			if (start < 0 && loud / rate >= 0.08) {
+				start = total - loud;
+				stages.sound = true;
+				if (onStage) onStage("sound");
+			}
+			if (start >= 0 && quiet / rate >= 1.0) return finish("quiet");
+			if (start < 0 && ms >= wait) return finish("wait");
+			if (ms >= max) return finish("max");
+		};
+		src.connect(proc);
+		proc.connect(mute);
+		mute.connect(ctx.destination);
+		if (control) control.abort = () => finish("aborted");
+	});
+}
+// The recording from sample `from`, as 16 kHz 16-bit mono WAV bytes. A quiet try is brought up
+// to a usable level (at most eight times louder).
+function wav16k(bufs, total, rate, from) {
+	const all = new Float32Array(total);
+	let o = 0;
+	for (const b of bufs) {
+		all.set(b, o);
+		o += b.length;
+	}
+	let pk = 0;
+	for (let i = from; i < total; i++) pk = Math.max(pk, Math.abs(all[i]));
+	const gain = pk > 0 && pk < 0.5 ? Math.min(8, 0.5 / pk) : 1;
+	const ratio = rate / 16000,
+		n = Math.max(0, Math.floor((total - from) / ratio));
+	const bytes = new Uint8Array(44 + n * 2),
+		dv = new DataView(bytes.buffer);
+	const text = (at, s) => [...s].forEach((c, i) => dv.setUint8(at + i, c.charCodeAt(0)));
+	text(0, "RIFF");
+	dv.setUint32(4, 36 + n * 2, true);
+	text(8, "WAVE");
+	text(12, "fmt ");
+	dv.setUint32(16, 16, true);
+	dv.setUint16(20, 1, true); // PCM
+	dv.setUint16(22, 1, true); // mono
+	dv.setUint32(24, 16000, true);
+	dv.setUint32(28, 32000, true);
+	dv.setUint16(32, 2, true);
+	dv.setUint16(34, 16, true);
+	text(36, "data");
+	dv.setUint32(40, n * 2, true);
+	for (let i = 0; i < n; i++) {
+		// Each output sample is the average of the input samples it covers: enough of a filter for speech.
+		const a = from + Math.floor(i * ratio),
+			b = Math.max(a + 1, from + Math.floor((i + 1) * ratio));
+		let s = 0;
+		for (let j = a; j < b && j < total; j++) s += all[j];
+		const v = Math.max(-1, Math.min(1, (s / (b - a)) * gain));
+		dv.setInt16(44 + i * 2, Math.round(v * 32767), true);
+	}
+	return bytes;
+}
+function base64(bytes) {
+	let s = "";
+	for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+	return btoa(s);
+}
+
 export function recogniserErrorText(code) {
 	if (code === "not-allowed" || code === "service-not-allowed")
 		return OS === "ios"
 			? "The browser refused the recogniser. Allow the microphone for this site, and check that Siri or Dictation is switched on in Settings."
 			: "The browser refused the recogniser. Allow the microphone for this site (the icon in the address bar), then try again.";
 	if (code === "audio-capture") return "The browser could not use the microphone. Check that one is connected and that no other app (a call, a recorder) is using it, then try again.";
-	if (code === "network") return "The recogniser could not reach its online service. Check the internet connection, or try Chrome.";
+	if (code === "network") return "The recogniser could not reach its online service. Check the internet connection, then try again.";
 	if (code === "language-not-supported") return "This browser does not support that accent. Pick another one, or try Chrome.";
 	if (code === "no-answer") return "The recogniser started but never answered. Close other tabs that use the microphone, then try again.";
+	if (code === "no-audio") return "The microphone sent the page no sound at all. Check the Mic, or switch Recogniser to This browser's.";
+	if (code === "site") return "The site's recogniser could not hear this try. Try again; if it keeps failing, switch Recogniser to This browser's.";
 	return "Try again, or try Chrome.";
 }
 

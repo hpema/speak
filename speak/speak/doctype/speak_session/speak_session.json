@@ -1,0 +1,121 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "naming_rule": "Random",
+ "creation": "2026-12-26 20:00:00.000000",
+ "modified": "2026-12-26 20:00:00.000000",
+ "modified_by": "Administrator",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "module": "Speak",
+ "name": "Speak Session",
+ "owner": "Administrator",
+ "description": "Practice time: one row a session, as the Speak page counts it. A second counts while the page is on screen and in use; five minutes away ends a session.",
+ "field_order": [
+  "user",
+  "day",
+  "seconds",
+  "column_break_1",
+  "started",
+  "ended",
+  "started_utc",
+  "ended_utc",
+  "section_parts",
+  "parts",
+  "device"
+ ],
+ "fields": [
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "label": "User",
+   "options": "User",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "day",
+   "fieldtype": "Date",
+   "label": "Day",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1,
+   "description": "The day on the device that counted it, so a day ends at your own midnight."
+  },
+  {
+   "fieldname": "seconds",
+   "fieldtype": "Int",
+   "label": "Seconds",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "started",
+   "fieldtype": "Datetime",
+   "label": "Started"
+  },
+  {
+   "fieldname": "ended",
+   "fieldtype": "Datetime",
+   "label": "Ended"
+  },
+  {
+   "fieldname": "started_utc",
+   "fieldtype": "Data",
+   "label": "Started (device, UTC)"
+  },
+  {
+   "fieldname": "ended_utc",
+   "fieldtype": "Data",
+   "label": "Ended (device, UTC)"
+  },
+  {
+   "fieldname": "section_parts",
+   "fieldtype": "Section Break",
+   "label": "Where"
+  },
+  {
+   "fieldname": "parts",
+   "fieldtype": "Code",
+   "label": "Seconds in each part of the page",
+   "options": "JSON",
+   "read_only": 1
+  },
+  {
+   "fieldname": "device",
+   "fieldtype": "Data",
+   "label": "Device"
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "day",
+ "show_title_field_in_link": 0
+}

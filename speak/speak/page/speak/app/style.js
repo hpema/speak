@@ -18,7 +18,7 @@ export default String.raw`
 .sp .toprow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin-bottom: 8px; }
 .sp h1 { margin: 0; font-size: 20px; font-weight: 600; }
 .sp .modes { display: flex; gap: 2px; background: var(--bg); border: 1px solid var(--line); border-radius: 999px; padding: 3px; }
-.sp .modes button { border: 0; background: transparent; border-radius: 999px; padding: 4px 14px; }
+.sp .modes button { border: 0; background: transparent; border-radius: 999px; padding: 4px 14px; white-space: nowrap; }
 .sp .modes button.active { background: var(--accent); color: #fff; }
 .sp:not(.mode-phrases) .only-phrases { display: none !important; }
 .sp .controls { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; }
@@ -79,6 +79,37 @@ export default String.raw`
 .sp .vby { color: var(--muted); font-size: 12px; }
 .sp .result { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--accent-soft); display: none; }
 .sp .result.show { display: block; }
+.sp .ptiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.sp .ptile { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0; }
+.sp .plab { font-size: 13px; color: var(--muted); }
+.sp .pval { font-size: 24px; font-weight: 600; margin: 2px 0 6px; font-variant-numeric: tabular-nums; }
+.sp .pbar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-bottom: 6px; }
+.sp .pbar i { display: block; height: 100%; background: #009a7e; border-radius: 3px; }
+.sp .pchart { display: grid; grid-template-columns: 52px 1fr; column-gap: 8px; margin-top: 22px; }
+.sp .paxis { position: relative; height: 160px; font-size: 12px; color: var(--muted); }
+.sp .paxis span { position: absolute; right: 0; transform: translateY(50%); white-space: nowrap; }
+.sp .pplot { position: relative; height: 160px; display: grid; grid-template-columns: repeat(14, 1fr); gap: 2px; align-items: end; border-bottom: 1px solid var(--line); }
+.sp .pcol { height: 100%; display: flex; align-items: flex-end; justify-content: center; padding: 0; border: 0; border-radius: 4px 4px 0 0; background: transparent; cursor: pointer; min-width: 0; }
+.sp .pcol.picked { background: rgba(15, 110, 99, .07); }
+.sp .pcol i { display: block; width: 100%; max-width: 24px; background: #009a7e; border-radius: 4px 4px 0 0; }
+.sp .pgoal { position: absolute; left: 0; right: 0; border-top: 1.5px dashed var(--muted); pointer-events: none; z-index: 1; }
+.sp .pgoal span { position: absolute; right: 0; bottom: 3px; font-size: 12px; color: var(--muted); background: var(--card); padding: 0 4px; }
+.sp .pdays { display: grid; grid-template-columns: repeat(14, 1fr); gap: 2px; font-size: 11px; color: var(--muted); text-align: center; margin-top: 4px; }
+.sp .pdays .today { color: var(--ink); font-weight: 600; }
+.sp .pday-pick { margin-top: 8px; min-height: 1.4em; }
+.sp .plog { width: 100%; border-collapse: collapse; }
+.sp .plog th, .sp .plog td { padding: 5px 8px 5px 0; text-align: left; vertical-align: top; }
+.sp .plog .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sp .plog .pdayrow th { padding-top: 14px; border-bottom: 1px solid var(--line); font-weight: 600; }
+.sp .modes [data-mode="time"] { display: inline-flex; align-items: center; gap: 4px; } .sp .modes .todaymin { font-size: 11px; opacity: .8; }
+@media (max-width: 640px) { .sp .ptiles { grid-template-columns: 1fr 1fr; gap: 8px; } .sp .pval { font-size: 20px; } .sp .pchart { grid-template-columns: 44px 1fr; } }
+.sp .hardline { margin-top: 8px; font-size: 13px; color: var(--mid); }
+.sp .walkhard { margin: 0 0 14px; }
+.sp .walkhard .btns { margin-bottom: 6px; }
+.sp .hardlist { margin: 6px 0 8px; }
+.sp .hardlist summary { cursor: pointer; color: var(--muted); font-size: 14px; }
+.sp .hardrow { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 12px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.sp .hardrow .tip { grid-column: 1 / -1; }
 .sp .heard { font: 20px/1.4 "Segoe UI", "Nirmala UI", Tahoma, sans-serif; }
 .sp .heard[dir="rtl"], .sp .alts[dir="rtl"] { text-align: right; }
 .sp .alts { font-size: 13px; color: var(--muted); }
@@ -148,11 +179,36 @@ export default String.raw`
 .sp .micbox ol { margin: 4px 0; padding-left: 20px; list-style: decimal; }
 .sp .micbox details { margin-top: 6px; } .sp .micbox summary { cursor: pointer; display: list-item; font-size: 13px; color: var(--accent); }
 .sp #micVerdict { padding: 10px 12px; margin-bottom: 12px; border-radius: 8px; background: var(--accent-soft); }
+.sp .walkopts { display: flex; flex-wrap: wrap; gap: 10px 24px; align-items: flex-start; margin: 4px 0 12px; }
+.sp .walkstyle { display: grid; grid-template-columns: auto 1fr; gap: 0 6px; max-width: 360px; cursor: pointer; }
+.sp .walkstyle .tip { grid-column: 2; }
+.sp .walkopts input[type="radio"] { all: revert; accent-color: var(--accent); margin: 3px 0 0; }
+.sp .lessonpicks { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.sp .lessonpick { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+.sp button.big { font-size: 18px; padding: 10px 28px; }
+.sp .walk .walkstage { font-size: 22px; font-weight: 600; margin: 8px 0; min-height: 1.5em; }
+.sp .walk .walkstages { margin-bottom: 10px; }
+.sp .walk .walkphrase { min-height: 90px; }
+.sp .walk .walkheard { min-height: 3.2em; margin-top: 8px; }
+.sp .walkbtns { display: grid; grid-template-columns: 1fr 1fr 1fr 1.4fr 1fr; gap: 8px; margin-top: 14px; }
+.sp .walkgo { flex-wrap: wrap; }
+.sp .walkgo .tip { flex-basis: 100%; margin-top: 4px; }
+.sp .walkbtns button { padding: 14px 4px; font-size: 16px; min-width: 0; white-space: nowrap; }
+.sp .walktally { font-size: 15px; font-weight: 600; }
+.sp .sndgrid { display: flex; flex-wrap: wrap; gap: 3px 2px; margin: 8px 0 4px; font: 16px/1.3 "Segoe UI", Tahoma, sans-serif; }
+.sp .sndcol, .sp .sndlab { display: inline-flex; flex-direction: column; gap: 2px; }
+.sp .sndlab { color: var(--muted); font-size: 12px; justify-content: space-around; margin-right: 4px; }
+.sp .snd { min-width: 1.3em; text-align: center; padding: 1px 3px; border-radius: 4px; background: var(--accent-soft); }
+.sp .snd.off { background: #fde8e6; color: var(--bad); }
+.sp .snd.key { font-weight: 700; }
+.sp .sndtip { color: var(--ink); margin-top: 4px; }
 @media (max-width: 640px) {
+  .sp .walkbtns { gap: 5px; } .sp .walkbtns button { padding: 12px 2px; font-size: 15px; }
   .sp #micLive { padding: 10px 12px 12px; }
   .sp header { padding: 8px 12px 6px; } .sp main { padding: 12px 12px 60px; }
   .sp .toprow { gap: 6px 8px; margin-bottom: 0; }
-  .sp .modes button { padding: 4px 10px; white-space: nowrap; }
+  .sp .modes { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .sp .modes { gap: 0; } .sp .modes button { padding: 4px 5px; white-space: nowrap; flex-shrink: 0; } .sp .modes .tw, .sp .modes .todaymin { display: none; }
   .sp #optsBtn { display: inline-block; padding: 4px 10px; border-radius: 999px; }
   .sp:not(.opts-open) #opts { display: none; }
   .sp #opts { margin-top: 8px; }

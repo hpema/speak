@@ -50,10 +50,10 @@
    "fieldname": "source",
    "fieldtype": "Select",
    "label": "From",
-   "options": "microphone\nrecogniser\nsay\nrecord",
+   "options": "microphone\nrecogniser\nsay\nrecord\nwalk",
    "in_list_view": 1,
    "in_standard_filter": 1,
-   "description": "microphone and recogniser are the two tests in the Microphone check; say and record are tries on the page that failed."
+   "description": "microphone and recogniser are the two tests in the Microphone check; say and record are tries on the page that failed; walk is the step log of one phrase in Walk."
   },
   {
    "fieldname": "works",
@@ -124,7 +124,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-19 09:00:00.000000",
+ "modified": "2026-12-26 13:00:00.000000",
  "modified_by": "Administrator",
  "module": "Speak",
  "name": "Speak Mic Report",

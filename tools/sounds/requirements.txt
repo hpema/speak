@@ -1,0 +1,6 @@
+# The sounds model's own Python (not the bench's). PyTorch comes first, CPU-only, from its own index: see setup.sh.
+transformers==5.27.1
+safetensors==0.8.0
+numpy==2.5.5
+soundfile==0.14.0
+soxr==1.2.0
