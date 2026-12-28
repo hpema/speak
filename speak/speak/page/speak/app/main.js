@@ -262,7 +262,7 @@ export function startSpeak(hostEl, opts = {}) {
 		// ---------- settings (saved on this device) ----------
 		const SET_KEY = "speak.settings.v1";
 		const S = Object.assign(
-			{ learn: "ar", also: ["hi", "gu"], rec: {}, voice: {}, rate: 0.8, mode: "phrases", speakPrompt: false, roundSize: 10, ticks: {}, lastCopy: "" },
+			{ learn: "ar", also: ["hi", "gu"], rec: {}, voice: {}, rate: 0.8, mode: "phrases", speakPrompt: false, roundSize: 10, lessons: null, lastCopy: "" },
 			readJSON(SET_KEY, {})
 		);
 		if (!LANG[S.learn]) S.learn = "ar";
@@ -278,7 +278,13 @@ export function startSpeak(hostEl, opts = {}) {
 		S.also = (Array.isArray(S.also) ? S.also : []).filter((c) => LANG[c]);
 		S.rec = S.rec || {};
 		S.voice = S.voice || {};
-		S.ticks = S.ticks || {};
+		// One set of ticked lessons for Test me, Listening and Walk (null: all of them). Each kept its
+		// own before 28 Dec: Walk's carry over first, as the one used most and the key to its Continue.
+		if (!Array.isArray(S.lessons)) {
+			const t = S.ticks || {};
+			S.lessons = t.walk || t.say || t.listen || null;
+		}
+		delete S.ticks;
 		function saveSettings() {
 			try {
 				localStorage.setItem(SET_KEY, JSON.stringify(S));
@@ -445,7 +451,8 @@ export function startSpeak(hostEl, opts = {}) {
 			return out.sort((x, y) => y.misses - x.misses || x.best - y.best);
 		}
 		const allIds = (code) => LESSONS.flatMap((g, gi) => lessonIds(gi, code));
-		const tickedIds = (kind) => (S.ticks[kind] || LESSONS.map((g, gi) => gi + 1)).flatMap((n) => lessonIds(n - 1, S.learn));
+		const tickedLessons = () => (Array.isArray(S.lessons) ? S.lessons : LESSONS.map((g, gi) => gi + 1));
+		const tickedIds = () => tickedLessons().flatMap((n) => lessonIds(n - 1, S.learn));
 		const hardText = (h) => `${h.misses} of your last ${h.of} tries came in below ${passMark()}%${h.best ? `; best ${h.best}%` : ""}.`;
 		const HARD_RULE = () =>
 			`A phrase is hard when two of its last three tries, anywhere in the app, came in below the pass mark (${passMark()}%). It leaves the list once two of its last three reach it.`;
@@ -2095,7 +2102,7 @@ export function startSpeak(hostEl, opts = {}) {
 			const L = L0(),
 				view = $("#testView"),
 				K = KIND[kind];
-			const ticks = S.ticks[kind] || LESSONS.map((g, gi) => gi + 1);
+			const ticks = tickedLessons();
 			let all = [];
 			const rows = LESSONS.map((g, gi) => {
 				const ids = lessonIds(gi, L.code),
@@ -2120,6 +2127,7 @@ export function startSpeak(hostEl, opts = {}) {
         <label>Round of <select id="roundSize">${[5, 10, 20].map((n) => `<option${n === S.roundSize ? " selected" : ""}>${n}</option>`).join("")}</select> phrases</label>
         ${kind === "say" ? `<label><input type="checkbox" id="speakPrompt"${S.speakPrompt ? " checked" : ""}> Speak the English prompt aloud</label>` : ""}
       </div>
+      <div class="tip" style="margin-bottom:6px">The lessons you tick are the same in Test me, Listening and Walk.</div>
       <table class="lessontab">
         <thead><tr><th></th><th>Lesson (tick to include)</th><th>Phrases</th><th>Learned</th><th>Due today</th><th>Not tried</th></tr></thead>
         <tbody>${rows}</tbody>
@@ -2146,7 +2154,7 @@ export function startSpeak(hostEl, opts = {}) {
 			view.querySelectorAll("input[data-lesson]").forEach(
 				(cb) =>
 					(cb.onchange = () => {
-						S.ticks[kind] = [...view.querySelectorAll("input[data-lesson]:checked")].map((x) => +x.dataset.lesson);
+						S.lessons = [...view.querySelectorAll("input[data-lesson]:checked")].map((x) => +x.dataset.lesson);
 						saveSettings();
 						paintTestHard();
 					})
@@ -2168,7 +2176,7 @@ export function startSpeak(hostEl, opts = {}) {
 		function paintTestHard() {
 			const b = $("#testView #hardRound");
 			if (!b) return;
-			const n = hardOnes(S.learn, tickedIds("say")).length;
+			const n = hardOnes(S.learn, tickedIds()).length;
 			b.textContent = n ? `The hard ones (${n})` : "No hard ones";
 			b.disabled = !n;
 			b.title = HARD_RULE();
@@ -2192,11 +2200,11 @@ export function startSpeak(hostEl, opts = {}) {
 		}
 		async function startRound(kind, hard) {
 			const code = S.learn;
-			const lessons = S.ticks[kind] || LESSONS.map((g, gi) => gi + 1);
+			const lessons = tickedLessons();
 			// The hard ones: the hardest, a round's worth, in a mixed order.
 			const queue = hard
 				? shuffle(
-						hardOnes(code, tickedIds(kind))
+						hardOnes(code, tickedIds())
 							.slice(0, S.roundSize)
 							.map((h) => h.id)
 					)
@@ -2441,14 +2449,14 @@ export function startSpeak(hostEl, opts = {}) {
 			return sleep((t - ctx.currentTime) * 1000 + 60);
 		}
 		function walkQueue() {
-			const ids = tickedIds("walk");
+			const ids = tickedIds();
 			return S.walkOrder === "shuffle" ? shuffle(ids) : ids;
 		}
 		// The hard ones in the lessons ticked for Walk, the hardest first.
-		const hardQueue = () => hardOnes(S.learn, tickedIds("walk")).map((h) => h.id);
+		const hardQueue = () => hardOnes(S.learn, tickedIds()).map((h) => h.id);
 		// Where the last walk got to, kept on this device, so Continue picks it up. It belongs to the
 		// lessons and order ticked then; tick others and Start begins afresh (tick them back to continue).
-		const walkKey = () => (S.ticks.walk || LESSONS.map((g, gi) => gi + 1)).join(",") + ":" + S.walkOrder;
+		const walkKey = () => tickedLessons().join(",") + ":" + S.walkOrder;
 		function savedSpot() {
 			const a = S.walkAt;
 			return a && a.code === S.learn && a.key === walkKey() && a.id ? a : null;
@@ -2485,7 +2493,7 @@ export function startSpeak(hostEl, opts = {}) {
 		function paintHard() {
 			const el = $("#walkView .walkhard");
 			if (!el) return;
-			const list = hardOnes(S.learn, tickedIds("walk")),
+			const list = hardOnes(S.learn, tickedIds()),
 				dir = L0().dir;
 			const how = "In a walk of the hard ones each phrase plays slowly, then at your speed, and the walk ends when none is left.";
 			if (!list.length) {
@@ -2502,7 +2510,7 @@ export function startSpeak(hostEl, opts = {}) {
 		function renderWalkHome(last) {
 			const L = L0(),
 				view = $("#walkView");
-			const ticks = S.ticks.walk || LESSONS.map((g, gi) => gi + 1);
+			const ticks = tickedLessons();
 			const lessons = LESSONS.map((g, gi) => {
 				const n = lessonIds(gi, L.code).length;
 				return `<label class="lessonpick"><input type="checkbox" data-lesson="${gi + 1}"${ticks.includes(gi + 1) ? " checked" : ""}${n ? "" : " disabled"}> ${gi + 1} ${esc(g.name)} <span class="tip">${n}</span></label>`;
@@ -2531,6 +2539,7 @@ export function startSpeak(hostEl, opts = {}) {
         <label>Order <select id="walkOrder"><option value="lesson"${S.walkOrder === "lesson" ? " selected" : ""}>Lesson by lesson</option><option value="shuffle"${S.walkOrder === "shuffle" ? " selected" : ""}>Shuffled</option></select></label>
       </div>
       <div class="lessonpicks">${lessons}</div>
+      <div class="tip" style="margin-top:6px">The lessons you tick are the same in Test me, Listening and Walk.</div>
       <p class="tip" style="margin:14px 0 0">Press Start and keep the phone in your hand with the screen on. It plays a phrase, beeps, and listens while you say it.
         A rising tone means it understood you, one middle note means close, a low note means missed, and two short low notes mean it heard nothing.
         Below the score you set, it plays the phrase again (slowly, then at your speed, with Slowly after a miss ticked at the top) and you go again, until you reach it or the tries you allow run out; Next skips one you cannot get. The score counts letters, so a word half said is half the score. It goes round and round the lessons you tick until you press Stop, and pauses if it hears nothing three times in a row. These tries do not change your Test me progress.</p>
@@ -2560,7 +2569,7 @@ export function startSpeak(hostEl, opts = {}) {
 			view.querySelectorAll("input[data-lesson]").forEach(
 				(cb) =>
 					(cb.onchange = () => {
-						S.ticks.walk = [...view.querySelectorAll("input[data-lesson]:checked")].map((x) => +x.dataset.lesson);
+						S.lessons = [...view.querySelectorAll("input[data-lesson]:checked")].map((x) => +x.dataset.lesson);
 						saveSettings();
 						paintWalkStart();
 						paintHard();
